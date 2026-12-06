@@ -5,6 +5,7 @@ resources:
   - namespace.yaml
   - configmap.yaml
   - sync-statefulset.yaml
+  - store-statefulset.yaml
   - observer.yaml
   - clients-job.yaml
 images:

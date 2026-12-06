@@ -1,0 +1,81 @@
+# Os 3 membros do Cluster Store (TP3, trilha A1). StatefulSet da nomes estaveis (store-0..store-2)
+# via Service headless, igual ao Cluster Sync; o PROCESS_ID sai do ordinal do hostname. Primario
+# inicial = store-0, mas quem e primario pode mudar em tempo de execucao (eleicao por epoca).
+apiVersion: v1
+kind: Service
+metadata:
+  name: store
+  namespace: maekawa
+  labels:
+    app: store
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: store
+  ports:
+    - name: protocol
+      port: 7400
+      targetPort: 7400
+    # API do painel: GET /status, POST /fault|/crash|/revive|/chance (familia de falha F2).
+    # Cada pod e endereçavel direto (sem passar pelo Service, que balanceia entre os 3):
+    # kubectl -n maekawa port-forward pod/store-0 7500:7500
+    - name: http
+      port: 7500
+      targetPort: 7500
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: store
+  namespace: maekawa
+spec:
+  serviceName: store
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: store
+  template:
+    metadata:
+      labels:
+        app: store
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: store
+          image: ghcr.io/OWNER/maekawa:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ROLE
+              value: store
+            - name: LISTEN_PORT
+              value: "7400"
+            - name: STORE_HTTP_PORT
+              value: "7500"
+            # PROCESS_ID vem do HOSTNAME (store-1 -> 1); o Main faz o parse
+          envFrom:
+            - configMapRef:
+                name: experiment
+          ports:
+            - containerPort: 7400
+              name: protocol
+            - containerPort: 7500
+              name: http
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            tcpSocket:
+              port: 7400
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 192Mi
+      volumes:
+        - name: data
+          emptyDir: {}   # sobrevive a queda simulada (processo continua); some se o pod for removido

@@ -143,6 +143,13 @@
     .cs input[type="number"] { width: 78px; background: #11151c; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: inherit; }
     .cs .row { flex-wrap: wrap; }
     .cs select { background: #11151c; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: inherit; }
+    #tp3-members { display: flex; flex-direction: column; gap: 10px; }
+    .store-card { border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .store-card.crashed { border-color: var(--danger); }
+    .store-card .row { flex-wrap: wrap; }
+    .store-card .mini { font-size: 11px; padding: 1px 6px; }
+    .store-card .fields { color: var(--muted); font-size: 12px; }
+    .store-card input[type="number"] { width: 60px; background: #11151c; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; }
     .cs .unequal-toggle { display: inline-flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 6px; cursor: pointer; align-self: flex-start; white-space: nowrap; }
     .cs .unequal-toggle input { margin: 0; }
     .stat.wide { grid-column: 1 / -1; }
@@ -192,6 +199,7 @@
         <button id="tab-replay" type="button" role="tab" aria-selected="false" aria-controls="pane-replay">Replay</button>
         <button id="tab-groups" type="button" role="tab" aria-selected="false" aria-controls="pane-groups">Grupos</button>
         <button id="tab-queue" type="button" role="tab" aria-selected="false" aria-controls="pane-queue">Fila</button>
+        <button id="tab-tp3" type="button" role="tab" aria-selected="false" aria-controls="pane-tp3">TP3</button>
       </div>
       <div id="pane-live" class="pane" role="tabpanel">
       <section class="live" aria-label="Controle ao vivo do Maekawa">
@@ -335,6 +343,19 @@
             <li><b>Custo:</b> 3√N a 6√N mensagens por acesso (N = 7: ≈ 8 a 16).</li>
           </ul>
         </div>
+      </div>
+      <div id="pane-tp3" class="pane" role="tabpanel" hidden>
+        <section class="live" aria-label="Cluster Store (TP3)">
+          <div class="row between">
+            <h2>Cluster Store</h2>
+            <span id="tp3-conn" class="note">conectando…</span>
+          </div>
+          <p class="note">Trilha A1 (primário + 2 backups) e família de falha F2: o primário cai em 3 momentos
+            (ocioso, recebido mas não confirmado, durante a propagação) ou por uma chance configurável a cada
+            escrita. Quem assume depois não é sempre o menor id: vence quem tiver o log mais completo.</p>
+          <div id="tp3-members"></div>
+          <div id="tp3-status" class="note"></div>
+        </section>
       </div>
     </aside>
   </main>
@@ -1471,26 +1492,128 @@
     // ------------------------------------------------------------ abas
     function setView(next) {
       view = next;
-      for (const name of ["live", "replay", "groups", "queue"]) {
+      for (const name of ["live", "replay", "groups", "queue", "tp3"]) {
         document.getElementById("tab-" + name).setAttribute("aria-selected", String(next === name));
         document.getElementById("pane-" + name).hidden = next !== name;
       }
-      if (next === "live" || next === "groups" || next === "queue") {
-        stop();
-        livePaint();
-      } else {
+      if (next === "replay") {
         document.getElementById("source").textContent = replaySource;
         render();
+      } else if (next !== "tp3") {
+        stop();
+        livePaint();
       }
     }
     document.getElementById("tab-live").addEventListener("click", () => setView("live"));
     document.getElementById("tab-replay").addEventListener("click", () => setView("replay"));
     document.getElementById("tab-groups").addEventListener("click", () => setView("groups"));
     document.getElementById("tab-queue").addEventListener("click", () => setView("queue"));
+    document.getElementById("tab-tp3").addEventListener("click", () => setView("tp3"));
+
+    // ------------------------------------------------------------ TP3: Cluster Store
+    const tp3Members = document.getElementById("tp3-members");
+    const tp3Conn = document.getElementById("tp3-conn");
+    const tp3Status = document.getElementById("tp3-status");
+    const FAULT_LABELS = {
+      idle: "Ocioso", received_unconfirmed: "Recebido, sem confirmar", during_propagation: "Durante a propagação"
+    };
+    let tp3Count = -1;
+
+    function storeCard(i) {
+      const card = document.createElement("div");
+      card.className = "store-card";
+      card.dataset.index = String(i);
+      card.innerHTML = `
+        <div class="row between">
+          <span><b>store-${i}</b> <span class="pill role"></span></span>
+          <span class="dot" id="tp3-dot-${i}"></span>
+        </div>
+        <div class="fields" id="tp3-fields-${i}"></div>
+        <div class="row">
+          ${Object.entries(FAULT_LABELS).map(([k, label]) =>
+            `<button type="button" class="mini tp3-fault" data-point="${k}">${label}</button>`).join("")}
+        </div>
+        <div class="row">
+          <button type="button" class="mini tp3-crash">Cair agora</button>
+          <button type="button" class="mini tp3-revive">Reviver</button>
+        </div>
+        <div class="row">
+          <label class="note">Chance de cair por escrita
+            <input type="number" class="tp3-chance" min="0" max="1" step="0.01">
+          </label>
+          <button type="button" class="mini tp3-chance-apply">Aplicar</button>
+        </div>`;
+      card.querySelectorAll(".tp3-fault").forEach((btn) => btn.addEventListener("click", () =>
+        storeAction(i, "fault", { point: btn.dataset.point })));
+      card.querySelector(".tp3-crash").addEventListener("click", () => storeAction(i, "crash"));
+      card.querySelector(".tp3-revive").addEventListener("click", () => storeAction(i, "revive"));
+      card.querySelector(".tp3-chance-apply").addEventListener("click", () => {
+        const value = Number(card.querySelector(".tp3-chance").value);
+        if (!(value >= 0 && value <= 1)) { tp3Status.textContent = "chance precisa estar entre 0 e 1"; return; }
+        storeAction(i, "chance", { value });
+      });
+      return card;
+    }
+
+    async function storeAction(i, action, body) {
+      tp3Status.textContent = "";
+      try {
+        const res = await fetch(`/api/store/${i}/${action}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {})
+        });
+        const data = await res.json();
+        if (!res.ok) tp3Status.textContent = data.error || `erro ${res.status}`;
+      } catch (err) {
+        tp3Status.textContent = String(err);
+      } finally {
+        pollStore();
+      }
+    }
+
+    function renderStore(members) {
+      if (members.length !== tp3Count) {
+        tp3Count = members.length;
+        tp3Members.replaceChildren(...Array.from({ length: tp3Count }, (_, i) => storeCard(i)));
+      }
+      members.forEach((m, i) => {
+        const card = tp3Members.children[i];
+        if (!card) return;
+        card.classList.toggle("crashed", !!m.crashed);
+        document.getElementById(`tp3-dot-${i}`).className = "dot " + (m.error ? "down" : m.crashed ? "down" : "up");
+        const role = card.querySelector(".role");
+        role.className = "pill mini " + (m.primary ? "on" : "");
+        role.textContent = m.error ? "sem resposta" : m.primary ? "primário" : "backup";
+        const fields = document.getElementById(`tp3-fields-${i}`);
+        if (m.error) {
+          fields.textContent = "sem resposta deste membro (abra por scripts/viz.sh ou STORE_ENABLED=true)";
+        } else {
+          const armed = m.armed_fault ? ` · armado: ${FAULT_LABELS[m.armed_fault.toLowerCase()] || m.armed_fault}` : "";
+          const lastFault = m.last_fault_reason ? ` · última queda: ${m.last_fault_reason}` : "";
+          fields.textContent = `época ${m.epoch} · contador ${m.counter} · log ${m.history_len} · quorum ${m.quorum}${armed}${lastFault}`;
+        }
+        const chanceInput = card.querySelector(".tp3-chance");
+        if (!m.error && document.activeElement !== chanceInput) chanceInput.value = String(m.crash_chance ?? 0);
+      });
+    }
+
+    async function pollStore() {
+      try {
+        const res = await fetch("/api/store");
+        const data = await res.json();
+        tp3Conn.textContent = "conectado";
+        renderStore(data.members || []);
+      } catch (err) {
+        tp3Conn.textContent = "painel fora do ar";
+      }
+    }
 
     connectLive();
     setInterval(pollLive, 1000);
     pollLive();
+    setInterval(pollStore, 1000);
+    pollStore();
 
     drawStatic();
     buildGroups();

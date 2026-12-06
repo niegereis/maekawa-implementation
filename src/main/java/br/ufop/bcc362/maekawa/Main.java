@@ -12,6 +12,7 @@ import br.ufop.bcc362.maekawa.observer.Observer;
 import br.ufop.bcc362.maekawa.observer.ObserverHttp;
 import br.ufop.bcc362.maekawa.store.FileAppendPersistence;
 import br.ufop.bcc362.maekawa.store.StoreClient;
+import br.ufop.bcc362.maekawa.store.StoreHttp;
 import br.ufop.bcc362.maekawa.store.StoreNode;
 import br.ufop.bcc362.maekawa.store.StoreNodeConfig;
 import br.ufop.bcc362.maekawa.store.StoreTcpTransport;
@@ -45,7 +46,11 @@ import java.util.function.Function;
  * observer: LISTEN_PORT=7100, SYNC_ENABLED=true|false (modo da epoca 0, o mesmo dos nos),
  *           HTTP_PORT=8080 (API /mode e /stats para o frontend; 0 desliga), HTTP_CORS_ORIGIN="*"
  * store:    PROCESS_ID (ou HOSTNAME store-i), LISTEN_PORT=7400, STORE_MEMBERS=3,
- *           STORE_LOG_DIR (opcional, persistencia em arquivo append-only)
+ *           STORE_LOG_DIR (opcional, persistencia em arquivo append-only),
+ *           STORE_HTTP_PORT=7500 (API /status, /fault, /crash, /revive, /chance para o painel;
+ *           0 desliga), STORE_HTTP_CORS_ORIGIN="*", STORE_CRASH_CHANCE=0 (chance inicial, 0..1,
+ *           de cair a cada WRITE recebido como primario - a mesma coisa que POST /chance faz
+ *           em tempo de execucao, so que ja na subida)
  *
  * node com STORE_ENABLED=true escreve de verdade no Cluster Store em vez de dormir na secao
  * critica (TP3): STORE_ADDR_PATTERN (padrao "store-%d.store:7400"), STORE_MEMBERS=3.
@@ -124,8 +129,20 @@ public final class Main {
         }
         StoreTcpTransport transport = new StoreTcpTransport(cfg.selfName(), envInt("LISTEN_PORT", 7400), storeResolver());
         StoreNode store = new StoreNode(cfg, transport);
+        double initialChance = Double.parseDouble(env("STORE_CRASH_CHANCE", "0"));
+        if (initialChance > 0) store.setCrashChance(initialChance);
         store.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(store::close));
+        int httpPort = envInt("STORE_HTTP_PORT", 7500);
+        StoreHttp http = null;
+        if (httpPort > 0) {
+            http = new StoreHttp(store, httpPort, env("STORE_HTTP_CORS_ORIGIN", "*"));
+            http.start();
+        }
+        StoreHttp httpRef = http;
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            if (httpRef != null) httpRef.close();
+            store.close();
+        }));
         new CountDownLatch(1).await();
     }
 

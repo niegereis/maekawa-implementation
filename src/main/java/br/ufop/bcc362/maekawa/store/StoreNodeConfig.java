@@ -4,12 +4,13 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 /**
- * Parametros de um membro do Store. Nesta etapa (sem eleicao ainda) o primario e fixo:
- * sempre o pid 0. A promocao por epoca entra numa proxima etapa do TP3.
+ * Parametros de um membro do Store. So guarda o palpite inicial (pid 0 na epoca 0): depois que o
+ * StoreNode sobe, quem e primario e decidido em tempo de execucao pela eleicao por epoca (ver
+ * StoreNode) e pode mudar quando o primario cai.
  *
  * @param pid       id do membro (0..n-1)
  * @param n         total de membros (3, para A1)
- * @param epoch     epoca atual (fixa em 0 ate a eleicao existir)
+ * @param epoch     epoca inicial (sempre 0; a eleicao cuida do resto em tempo de execucao)
  * @param persistence persistencia local chamada antes de cada ACK
  */
 public record StoreNodeConfig(int pid, int n, long epoch, Persistence persistence) {
@@ -37,17 +38,9 @@ public record StoreNodeConfig(int pid, int n, long epoch, Persistence persistenc
         return IntStream.range(0, n).mapToObj(StoreNodeConfig::nodeName).toList();
     }
 
-    /** Fixo nesta etapa: pid 0. Fica substituivel quando a promocao por epoca existir. */
+    /** Palpite inicial (pid 0): so vale antes da primeira eleicao. Ver StoreNode.isPrimary(). */
     public int primaryPid() {
         return 0;
-    }
-
-    public String primaryName() {
-        return nodeName(primaryPid());
-    }
-
-    public boolean isPrimary() {
-        return pid == primaryPid();
     }
 
     /** Maioria, incluindo o proprio nó: 2 de 3 para N=3. */

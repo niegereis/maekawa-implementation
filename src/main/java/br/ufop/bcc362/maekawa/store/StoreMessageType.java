@@ -13,5 +13,15 @@ public enum StoreMessageType {
     /** store (primario) -> sync: maioria confirmou, R foi atualizado. */
     COMMITTED,
     /** store (primario) -> sync: o quorum nao fechou a tempo; pode ter sido aplicado ou nao. */
-    UNKNOWN
+    UNKNOWN,
+    /** primario -> backups: sinal periodico de vida, carrega a epoca atual. */
+    HEARTBEAT,
+    /** candidato -> todos os outros: "proponho ser primario nesta epoca", carrega (epoca, ultimo seq). */
+    ELECTION,
+    /** voto a favor: quem recebeu a ELECTION esta pelo menos tao atualizado quanto o candidato. */
+    ELECTION_ACK,
+    /** voto contra: quem recebeu a ELECTION tem dados mais completos ou ja esta numa epoca maior. */
+    ELECTION_NACK,
+    /** novo primario -> todos: fecha a eleicao; quem recebe adota (epoca, primario) mesmo sem ter votado. */
+    PROMOTE
 }

@@ -1,0 +1,18 @@
+# TP3 (A1 + F2), variante probabilistica: em vez de disparar os 3 momentos manualmente, cada
+# WRITE recebido pelo primario tem STORE_CRASH_CHANCE de chance de derrubar o processo (chance
+# por requisicao, nao por rodada). Util para medir downtime/recovery-time numa amostra grande
+# de requisicoes sem coordenar o instante exato da falha.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: experiment
+  namespace: maekawa
+data:
+  CONTINUOUS: "false"
+  VARIANT: "resolution"
+  SYNC_ENABLED: "true"
+  ACCESSES: "40"
+  THINK_MIN_MS: "200"
+  THINK_MAX_MS: "800"
+  STORE_ENABLED: "true"
+  STORE_CRASH_CHANCE: "0.05"

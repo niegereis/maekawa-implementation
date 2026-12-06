@@ -12,6 +12,10 @@ Lê logs/<overlay>/<rep>/*.jsonl (gitignored) e viz/exemplo/.
 /api/mode e /api/stats repassam para a API HTTP do observador (OBSERVER_URL,
 padrão http://127.0.0.1:7380, a do scripts/local-run.sh). Assim a página fala só
 com esta origem e não depende de CORS.
+
+/api/store (GET) e /api/store/<i>/{fault,crash,revive,chance} (POST) repassam para a API HTTP
+de cada membro do Cluster Store (STORE_URLS, 3 URLs separadas por vírgula; padrão as portas do
+scripts/local-run.sh com STORE_ENABLED=true). TP3, trilha A1 + família de falha F2.
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ PROJECT = ROOT.parent
 LOGS = PROJECT / "logs"
 # <overlay>/<rep>: rep numérico da suíte ou o timestamp do local-run.sh (20261105-131500)
 RUN_ID = re.compile(r"[a-z0-9-]+/[A-Za-z0-9_-]+")
+STORE_ACTION = re.compile(r"/api/store/(\d+)/(fault|crash|revive|chance)")
 SEND = {"REQUEST", "LOCKED", "FAILED", "INQUIRE", "RELINQUISH", "RELEASE"}
 OBS = {"BEGIN", "END", "VIOLATION", "MODE_INIT", "MODE_CHANGE", "MODE_SETTLED", "CS_CHANGE", "COUNTERS_RESET",
        "THINK_CHANGE"}
@@ -41,6 +46,11 @@ HUB = live.Hub()
 SSE_PING_S = 15
 OBSERVER_URL = os.environ.get("OBSERVER_URL", "http://127.0.0.1:7380").rstrip("/")
 OBSERVER_TIMEOUT_S = 2.0
+# TP3: um StoreHttp por membro (store-0..store-2). Local (scripts/local-run.sh STORE_ENABLED=true,
+# BASE=7200): portas 7700-7702. --k8s troca por STORE_URLS (ver scripts/viz.sh).
+STORE_URLS = [u.rstrip("/") for u in os.environ.get(
+    "STORE_URLS", "http://127.0.0.1:7700,http://127.0.0.1:7701,http://127.0.0.1:7702").split(",") if u.strip()]
+STORE_TIMEOUT_S = 1.5
 
 
 def keep(event: dict) -> bool:
@@ -95,6 +105,35 @@ def observer_call(path: str, body: dict | None = None) -> tuple[int, object]:
         return 502, {"error": f"observador fora do ar em {OBSERVER_URL}: {reason}", "observer_url": OBSERVER_URL}
 
 
+def store_call(i: int, path: str, body: dict | None = None) -> tuple[int, object]:
+    """GET (ou POST com corpo JSON) na API do membro i do Store. Devolve (status, json)."""
+    if i < 0 or i >= len(STORE_URLS):
+        return 404, {"error": f"store-{i} não configurado (STORE_URLS tem {len(STORE_URLS)} membro(s))"}
+    data = None if body is None else json.dumps(body).encode()
+    req = Request(STORE_URLS[i] + path, data=data, method="GET" if body is None else "POST")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urlopen(req, timeout=STORE_TIMEOUT_S) as res:
+            return res.status, json.loads(res.read() or b"null")
+    except HTTPError as err:
+        try:
+            return err.code, json.loads(err.read() or b"null")
+        except ValueError:
+            return err.code, {"error": f"store-{i} respondeu {err.code}"}
+    except (URLError, OSError, ValueError) as err:
+        reason = getattr(err, "reason", err)
+        return 502, {"error": f"store-{i} fora do ar em {STORE_URLS[i]}: {reason}", "url": STORE_URLS[i]}
+
+
+def store_statuses() -> list[dict]:
+    out = []
+    for i in range(len(STORE_URLS)):
+        status, payload = store_call(i, "/status")
+        out.append(payload if status == 200 and isinstance(payload, dict) else {"name": f"store-{i}", "error": True, **(payload if isinstance(payload, dict) else {})})
+    return out
+
+
 def list_runs() -> list[dict]:
     runs = []
     if (ROOT / "exemplo").is_dir():
@@ -127,7 +166,7 @@ def resolve_run(run_id: str) -> Path | None:
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         # a página consulta /api/mode e /api/stats a cada segundo: só registra o que não for isso
-        if any(p in self.path for p in ("/api/mode", "/api/stats", "/api/live", "/api/info")) and self.command == "GET":
+        if any(p in self.path for p in ("/api/mode", "/api/stats", "/api/live", "/api/info", "/api/store")) and self.command == "GET":
             return
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
@@ -166,10 +205,17 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/stats":
             self._proxy("/stats")
             return
+        if parsed.path == "/api/store":
+            self._json({"members": store_statuses()})
+            return
         self._json({"error": "não encontrado"}, 404)
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        action = STORE_ACTION.fullmatch(path)
+        if action is not None:
+            self._store_action(int(action.group(1)), action.group(2))
+            return
         if path not in ("/api/mode", "/api/reset", "/api/restart", "/api/stop-clients"):
             self._json({"error": "não encontrado"}, 404)
             return
@@ -281,6 +327,19 @@ class Handler(BaseHTTPRequestHandler):
         status, payload = observer_call(path, body)
         self._json(payload, status)
 
+    def _store_action(self, i: int, action: str) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body: dict = {}
+        if 0 < length <= 4096:
+            try:
+                parsed_body = json.loads(self.rfile.read(length))
+                if isinstance(parsed_body, dict):
+                    body = parsed_body
+            except ValueError:
+                pass
+        status, payload = store_call(i, "/" + action, body)
+        self._json(payload, status)
+
     def _file(self, path: Path, content_type: str) -> None:
         data = path.read_bytes()
         self.send_response(200)
@@ -307,7 +366,8 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # para o finally rodar no kill
     pf_port = int(os.environ["VIZ_PORT_FORWARD"]) if os.environ.get("VIZ_PORT_FORWARD") else None
     source = live.start(HUB, LOGS, keep, pf_port)
-    print(f"viz em http://127.0.0.1:{port} · ao vivo: {source} · observador em {OBSERVER_URL}", flush=True)
+    print(f"viz em http://127.0.0.1:{port} · ao vivo: {source} · observador em {OBSERVER_URL} · "
+          f"store em {', '.join(STORE_URLS) or '(nenhum)'}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

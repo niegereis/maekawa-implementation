@@ -1,0 +1,18 @@
+# TP3 (A1 + F2): os nos do Sync escrevem de verdade no Cluster Store. A rodada e finita para o
+# verify_store.py conferir ao final. Os 3 momentos da falha (ocioso, recebido-sem-confirmar,
+# durante-a-propagacao) nao sao estaticos: dispare pelo painel ou por POST /fault em um dos pods
+# (kubectl -n maekawa port-forward pod/store-0 7500:7500 && curl -XPOST :7500/fault -d '{"point":"idle"}').
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: experiment
+  namespace: maekawa
+data:
+  CONTINUOUS: "false"
+  VARIANT: "resolution"
+  SYNC_ENABLED: "true"
+  ACCESSES: "30"
+  THINK_MIN_MS: "200"
+  THINK_MAX_MS: "800"
+  STORE_ENABLED: "true"
+  STORE_CRASH_CHANCE: "0"

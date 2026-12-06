@@ -164,12 +164,15 @@ def follow_local(hub: Hub, logs: Path, keep: Callable[[dict], bool], fixed: Path
 # ------------------------------------------------------------------ fonte k8s
 
 class PortForward:
-    """`kubectl port-forward svc/observer` mantido vivo: recria quando sai ou quando o
-    observador troca de pod (o run-experiment.sh apaga o pod a cada rodada)."""
+    """`kubectl port-forward` mantido vivo: recria quando sai ou (passando um alvo novo) quando
+    o pod troca (o run-experiment.sh apaga o pod do observador a cada rodada; um store-i do
+    StatefulSet normalmente não precisa disso, mas o loop tambem cobre esse caso)."""
 
-    def __init__(self, namespace: str, local_port: int) -> None:
+    def __init__(self, namespace: str, local_port: int, target: str = "svc/observer", remote_port: int = 8080) -> None:
         self.namespace = namespace
         self.local_port = local_port
+        self.target = target
+        self.remote_port = remote_port
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         threading.Thread(target=self._loop, daemon=True).start()
@@ -177,7 +180,7 @@ class PortForward:
     def _loop(self) -> None:
         while True:
             proc = _spawn(
-                ["kubectl", "-n", self.namespace, "port-forward", "svc/observer", f"{self.local_port}:8080"],
+                ["kubectl", "-n", self.namespace, "port-forward", self.target, f"{self.local_port}:{self.remote_port}"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with self._lock:
                 self._proc = proc
@@ -452,11 +455,18 @@ RESTARTER: Restarter | None = None
 
 
 def start(hub: Hub, logs: Path, keep: Callable[[dict], bool], port_forward: int | None = None) -> str:
-    """Liga a fonte ao vivo. Com port_forward, mantém um port-forward do observador nessa porta."""
+    """Liga a fonte ao vivo. Com port_forward, mantém um port-forward do observador nessa porta.
+    VIZ_STORE_PORT_FORWARD (porta base) liga, junto, um port-forward por membro do Store
+    (pod/store-i -> base+i:7500), para o painel falar com a API de cada um (ver server.py)."""
     source = os.environ.get("VIZ_SOURCE", "local")
     if source == "k8s":
         ns = os.environ.get("K8S_NAMESPACE", "maekawa")
         pf = PortForward(ns, port_forward) if port_forward else None
+        store_base_env = os.environ.get("VIZ_STORE_PORT_FORWARD")
+        if store_base_env:
+            base = int(store_base_env)
+            for i in range(3):
+                PortForward(ns, base + i, target=f"pod/store-{i}", remote_port=7500)
         global RESTARTER
         RESTARTER = Restarter(hub, ns)
         threading.Thread(target=follow_k8s, args=(hub, ns, keep, pf), daemon=True).start()

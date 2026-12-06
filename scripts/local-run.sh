@@ -10,6 +10,14 @@
 # ex.: scripts/local-run.sh                  # continuo, sem pausa
 #      scripts/local-run.sh 5 0 0            # rodada finita: alta contencao, 5 acessos por cliente
 #      scripts/local-run.sh 3 0 0 resolution false   # instrumentacao sem protocolo
+#
+# TP3 (Cluster Store, trilha A1): STORE_ENABLED=true sobe store-0..store-2 (localhost:BASE+400..402,
+# API HTTP de cada um em BASE+500..502) e os nos passam a escrever de verdade em R. A familia de
+# falha F2 (ocioso / recebido-sem-confirmar / durante-a-propagacao) e disparada ao vivo com
+# curl -XPOST localhost:$((BASE+500))/fault -d '{"point":"idle"}' (ou pelo painel); STORE_CRASH_CHANCE
+# (0..1) liga a variante probabilistica desde a subida.
+#      STORE_ENABLED=true scripts/local-run.sh 10 0 0
+#      STORE_ENABLED=true STORE_CRASH_CHANCE=0.05 scripts/local-run.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -50,14 +58,32 @@ OUT="${OUT:-logs/local/$(date +%Y%m%d-%H%M%S)}"
 JVM_OPTS="-XX:+UseSerialGC -Xmx96m -XX:TieredStopAtLevel=1"
 BASE="${BASE:-7200}"
 
+STORE_ENABLED="${STORE_ENABLED:-false}"
+STORE_MEMBERS="${STORE_MEMBERS:-3}"
+STORE_BASE="${STORE_BASE:-$((BASE + 400))}"   # store-i em STORE_BASE+i; API HTTP em STORE_BASE+100+i
+
 [ -f "$JAR" ] || { echo "faltou $JAR; rode: mvn -q -DskipTests package"; exit 1; }
 mkdir -p "$OUT"
 
 export PEER_ADDR_PATTERN="localhost:$((BASE / 100))%02d"
 export OBSERVER_ADDR="localhost:$((BASE + 100))"
+export STORE_ENABLED STORE_MEMBERS
 pids=()
 cleanup() { for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done; }
 trap cleanup EXIT
+
+if [ "$STORE_ENABLED" = true ]; then
+  export STORE_ADDR_PATTERN="localhost:$((STORE_BASE / 100))%02d"
+  mkdir -p "$OUT/store-log"
+  for i in $(seq 0 $((STORE_MEMBERS - 1))); do
+    ROLE=store PROCESS_ID=$i LISTEN_PORT=$((STORE_BASE + i)) STORE_HTTP_PORT=$((STORE_BASE + 100 + i)) \
+      STORE_CRASH_CHANCE="${STORE_CRASH_CHANCE:-0}" STORE_LOG_DIR="$OUT/store-log" \
+      java $JVM_OPTS -jar "$JAR" > "$OUT/store-$i.jsonl" 2>"$OUT/store-$i.err" &
+    pids+=($!)
+  done
+  echo "Cluster Store em localhost:$((STORE_BASE))..$((STORE_BASE + STORE_MEMBERS - 1)); API em +100 (ex.: curl -XPOST localhost:$((STORE_BASE + 100))/fault -d '{\"point\":\"idle\"}')"
+  sleep 1
+fi
 
 # o observador precisa do mesmo SYNC_ENABLED: ele anuncia o modo da epoca 0 aos nos.
 # API em http://localhost:$((BASE + 180))/mode (HTTP_PORT sobrescreve)

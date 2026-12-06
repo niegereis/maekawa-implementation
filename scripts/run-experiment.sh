@@ -151,6 +151,16 @@ for pod in $(kubectl -n $NS get pods -l job-name=clients -o name); do
   kubectl -n $NS logs "$pod" > "$OUT/client-$idx.jsonl" || true
 done
 kubectl -n $NS get pods -o wide > "$OUT/pods.txt"
+
+# TP3: se o overlay ligou o Store, recolhe o log append-only (/data/store-i.log) de cada membro
+if kubectl -n $NS get configmap experiment -o jsonpath='{.data.STORE_ENABLED}' 2>/dev/null | grep -q true; then
+  mkdir -p "$OUT/store-log"
+  STORE_MEMBERS=$(kubectl -n $NS get statefulset store -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 3)
+  for i in $(seq 0 $((STORE_MEMBERS - 1))); do
+    kubectl -n $NS cp "store-$i:/data/store-$i.log" "$OUT/store-log/store-$i.log" 2>/dev/null \
+      || echo "aviso: sem log de store-$i (sem escrita ainda, ou pod caido de proposito)"
+  done
+fi
 EFFECTIVE_ACCESSES="${ACCESSES:-$(python3 -c "import re,sys; t=open(sys.argv[1]).read(); m=re.search(r'^  ACCESSES: \"(\d+)\"', t, re.M); print(m.group(1) if m else '')" "$OUT/infra.yaml")}"
 cat > "$OUT/run.json" <<EOF
 {"overlay":"$OVERLAY","rep":$REP,"start":"$START","end":"$END","job_rc":$JOB_RC,"image":"${IMAGE:-manifest}","accesses":${EFFECTIVE_ACCESSES:-null},"nodes":$NODES,"seed":$SEED}
@@ -158,4 +168,9 @@ EOF
 rm -f "$OUT/infra.yaml" "$OUT/job.yaml"
 
 echo "logs em $OUT (job rc=$JOB_RC)"
-python3 scripts/verify.py "$OUT"
+VERIFY_RC=0
+python3 scripts/verify.py "$OUT" || VERIFY_RC=$?
+if [ -d "$OUT/store-log" ] && [ -n "$(ls -A "$OUT/store-log" 2>/dev/null)" ]; then
+  python3 scripts/verify_store.py "$OUT" || VERIFY_RC=$?
+fi
+exit $VERIFY_RC

@@ -48,69 +48,106 @@ Declarar esse critério explicitamente no README/slides é parte da nota (contra
 
 ## 3. Eleição / promoção na queda do primário
 
-- Números de época (`epoch`); toda entrada do log carrega a época em que foi escrita.
-- Promoção: entre os backups vivos, vence quem tiver `(epoch, last_committed_seq)` maior — **não** o de
-  menor ID, que o enunciado marca explicitamente como recuperação incorreta.
-- Fencing: o primário antigo que volta a escrever com época velha é rejeitado pelos backups
-  (`epoch` da mensagem < `epoch` conhecida → `STALE_PRIMARY`).
-- A decisão de promoção pode usar o Sync do TP2 para serializar (quem detecta a queda primeiro dispara a
-  promoção), mas essa autorização não substitui a transferência de estado: o novo primário só assume
-  depois de confirmar que tem o log mais atualizado entre os vivos.
+Implementado em [`StoreNode`](../src/main/java/br/ufop/bcc362/maekawa/store/StoreNode.java):
+
+- **Números de época** (`epoch`, `AtomicLong`): só crescem (fencing). Toda entrada do log carrega a
+  época em que foi escrita; toda mensagem de eleição/heartbeat carrega a época do remetente, e uma
+  época menor que a conhecida é sempre ignorada.
+- **Heartbeat**: o primário manda `HEARTBEAT(epoch)` a cada 300ms aos outros dois. Quem não é primário e
+  fica `ELECTION_TIMEOUT` (3s + 300ms × pid, para não disputar todos ao mesmo tempo) sem ouvir o
+  primário atual dispara uma eleição.
+- **Eleição**: o candidato propõe `ELECTION(epoch atual + 1, meu último seq do log)` a todos. Quem
+  recebe só vota a favor (`ELECTION_ACK`) se o candidato estiver **pelo menos tão atualizado quanto ele
+  mesmo** (`seq do candidato >= meu seq`) — vence quem tem o log mais completo, **não** o de menor ID,
+  que o enunciado marca explicitamente como recuperação incorreta. Quem tem dados mais completos que o
+  candidato vota contra (`ELECTION_NACK`) e dispara a própria candidatura.
+- Com a maioria de `ELECTION_ACK`, o candidato se promove e manda `PROMOTE(epoch)` a todos (inclusive a
+  quem não votou nele), fechando a eleição mesmo para quem perdeu a `ELECTION`/`ELECTION_ACK` original.
+- **Fencing**: o primário antigo que ainda está de pé mas foi destituído (recebeu `ELECTION`, `PROMOTE`
+  ou um `HEARTBEAT` de época maior) aborta na hora qualquer escrita pendente como primário (completa
+  com `UNKNOWN` em vez de arriscar um `COMMITTED` que a maioria nova não reconhece).
+- **Limitação conhecida (documentada, não implementada)**: o novo primário não faz *catch-up* do log de
+  quem foi primário antes dele. Se o antigo primário tinha replicado uma entrada para só 1 backup antes
+  de cair (momento 3 de F2), essa entrada fica só nesse backup; se ele vira o novo primário, a entrada
+  sobrevive; se o *outro* backup vira primário, a entrada entra em divergência (o `scripts/verify_store.py`
+  reporta isso como `duplicated_effect`, não aborta a rodada). Resolver isso de verdade é escopo de A2/A3
+  (migração de estado ou quorum completo na leitura) — fora do que a trilha A1 pede.
 
 ## 4. Família de falha F2 — os três momentos
 
-1. **Sem operação em andamento** — matar um backup; depois matar o primário, comparar os dois casos.
-2. **Após receber o pedido, antes da confirmação** — hook que interrompe o primário logo após o passo 2
-   (dedup check) e antes do passo 4 (propagação).
-3. **Durante a escrita ou propagação** — hook que interrompe o primário no meio do envio aos 2 backups
-   (ex.: derruba depois de mandar `REPLICATE` a um backup só).
+Implementado em `StoreNode.armFault`/`crashNow` e exposto via [`StoreHttp`](../src/main/java/br/ufop/bcc362/maekawa/store/StoreHttp.java)
+(`POST /fault`) e pelo painel (aba "TP3"):
 
-Implementar os hooks como uma variável de ambiente (`FAULT_POINT=idle|pre_confirm|mid_replicate`) e um
-sinal/endpoint de controle, no mesmo espírito do `SYNC_ENABLED` do TP2 — documentar os overlays novos em
-`k8s/overlays/store-f2-*`.
+1. **Ocioso** (`idle`) — `POST /fault {"point":"idle"}` (ou `/crash`) derruba o nó na hora, sem nenhuma
+   escrita em andamento.
+2. **Recebido, sem confirmar** (`received_unconfirmed`) — arma um gatilho de um tiro: a próxima vez que
+   o primário receber um `WRITE` (depois de checar dedup, antes de abrir a entrada pendente ou replicar),
+   cai sem responder nada ao cliente.
+3. **Durante a propagação** (`during_propagation`) — arma outro gatilho: a próxima vez que o primário
+   abrir uma entrada pendente, manda `REPLICATE` aos 2 backups e cai **antes** de processar os
+   `REPLICATE_ACK`s — o cliente recebe `UNKNOWN`, mas um ou os dois backups já podem ter aplicado.
+
+Além dos 3 momentos (disparo manual, para coordenar o instante exato do experimento), existe a variante
+pedida à parte: **`POST /chance {"value": 0..1}`** (ou `STORE_CRASH_CHANCE` na subida) dá ao primário uma
+chance de cair a cada `WRITE` que ele processa — útil para uma amostra grande de requisições sem
+coordenar quando a falha acontece. `POST /revive` simula a volta do processo (zera o estado de falha;
+é uma queda "soft": o processo continua vivo, só ignora toda mensagem enquanto `crashed=true` — não é um
+`kill -9` real, então não precisa de *replay* de log ao voltar).
 
 ## 5. Verificador
 
-Estender `scripts/verify.py` (ou novo `scripts/verify_store.py`) para:
-- ler o log do Store (request_id, época/versão, estado final de cada entrada);
-- ler as respostas que os clientes receberam (`COMMITTED`/`UNKNOWN`/timeout);
-- classificar cada pedido: aplicado uma vez, aplicado mais de uma vez (bug de dedup), não aplicado, ou
-  situação desconhecida;
-- comparar a lista de confirmados pelo cliente com o histórico reconstruído do Store e apontar perdas.
+[`scripts/verify_store.py`](../scripts/verify_store.py): lê `sync-*.jsonl` (evento `STORE_RESULT`, o que
+o cliente recebeu via o nó do Sync) e `<out>/store-log/store-*.log` (o log append-only de cada membro,
+`STORE_LOG_DIR`). Classifica cada `request_id` em `not_applied`, `applied_once` ou `duplicated_effect`,
+cruza com o que o cliente recebeu (`COMMITTED`/`UNKNOWN`) e falha (`exit 1`) só no caso realmente grave:
+um `COMMITTED` para o cliente sem nenhuma entrada em nenhum log. Também reporta se as réplicas convergiram
+(mesmo contador final) — não é obrigatório que convirjam quando o teste força `during_propagation` sem
+promoção subsequente que faça *catch-up* (ver limitação da seção 3).
 
-## 6. Entregáveis / estrutura de pastas sugerida
+Métricas de tempo (downtime, tempo de recuperação, latência p50/p95) não saem do log hoje: `StoreNode`
+só registra os eventos de falha/eleição em `System.err` (texto, sem timestamp estruturado), não em
+`EventLog`. Para medir, use o painel (timestamp de quando você aciona `/crash` até a aba TP3 mostrar outro
+membro como "primário") ou cronometre pelo `client-i.jsonl` existente (quando o `COMMITTED` volta a
+aparecer). Formalizar isso em log estruturado é a continuação natural, fora do que foi priorizado aqui.
+
+## 6. Painel (aba "TP3")
+
+A aba "TP3" do painel (`viz/index.html`, servida por `viz/server.py`) mostra os 3 membros do Store (nome,
+primário/backup, época, contador, tamanho do log, se está caído e por quê) e os botões dos 3 momentos de
+F2, "Cair agora", "Reviver" e o campo de chance por escrita. O servidor local (`viz/server.py`) repassa
+`GET /api/store` e `POST /api/store/<i>/{fault,crash,revive,chance}` para a API HTTP de cada membro
+(`StoreHttp`, porta `STORE_HTTP_PORT`, padrão 7500), do mesmo jeito que já repassa `/api/mode` ao
+observador — `STORE_URLS` (3 URLs separadas por vírgula) configura os endereços; em `--k8s`,
+`scripts/viz.sh` já abre um port-forward por pod (`pod/store-i`) automaticamente.
+
+## 7. Estrutura de pastas
 
 ```
 src/main/java/br/ufop/bcc362/maekawa/store/
-  StoreMessage.java, StoreMessageType.java   protocolo do Store (WRITE, REPLICATE, REPLICATE_ACK,
-                                              COMMITTED, REDIRECT, PROMOTE, STALE_PRIMARY)
+  StoreMessage.java, StoreMessageType.java   protocolo (WRITE, REPLICATE, REPLICATE_ACK, COMMITTED,
+                                              REDIRECT, UNKNOWN, HEARTBEAT, ELECTION(_ACK/_NACK), PROMOTE)
   ReplicationLog.java                        log append-only indexado por request_id, com epoch/seq
-  StoreNode.java                             papel primário/backup, dedup, propagação, promoção
+  StoreFaultPoint.java                       os 3 momentos de F2
+  StoreNode.java                             primário/backup, dedup, propagação, eleição, falhas
   StoreClient.java                           usado pelo Node do Sync para escrever em R
-k8s/base/store/                              StatefulSet store (3), Service headless
-k8s/overlays/store-f2-idle|pre-confirm|mid-replicate/
+  StoreHttp.java                             API de controle/observação (painel)
+k8s/base/store-statefulset.yaml              StatefulSet store (3) + Service headless, portas 7400/7500
+k8s/overlays/queda-store/                    STORE_ENABLED=true, falha disparada ao vivo pelo painel
+k8s/overlays/queda-chance/                   STORE_CRASH_CHANCE=0.05 (variante probabilística)
 scripts/verify_store.py
-docs/protocolo-tp3.md                        contrato de COMMITTED, critério de confirmação, diagrama
+docs/plano-tp3.md                            este arquivo: contrato de COMMITTED, protocolo, limitações
 ```
 
-## 7. Ordem de implementação sugerida
+## 8. Status
 
-1. ✅ Mensagens e `ReplicationLog` do Store (sem falha, sem eleição; primário fixo = store-0) —
-   [`store/StoreMessage.java`](../src/main/java/br/ufop/bcc362/maekawa/store/StoreMessage.java),
-   [`store/ReplicationLog.java`](../src/main/java/br/ufop/bcc362/maekawa/store/ReplicationLog.java).
-2. ✅ `StoreNode`/`StoreClient` funcionando local (sem k8s): escreve, propaga, confirma por maioria,
-   dedup — [`store/StoreNode.java`](../src/main/java/br/ufop/bcc362/maekawa/store/StoreNode.java),
+1. ✅ Mensagens e `ReplicationLog` do Store.
+2. ✅ `StoreNode`/`StoreClient` locais (em memória e via `StoreTcpTransport`), com dedup e maioria —
    testado em [`StoreNodeTest`](../src/test/java/br/ufop/bcc362/maekawa/store/StoreNodeTest.java).
-   Persistência local já existe (`FileAppendPersistence`, append-only com fsync), mas sem disco por
-   padrão — é opt-in via `STORE_LOG_DIR`.
-3. ✅ `StoreClient` plugado em `Node.enter()` no lugar do `Thread.sleep`
-   ([`node/Node.java`](../src/main/java/br/ufop/bcc362/maekawa/node/Node.java)), condicionado a
-   `STORE_ENABLED=true` — sem isso o nó se comporta exatamente como no TP2 (nada quebrou).
-   `StoreTcpTransport` e o `ROLE=store` do `Main.java` já existem para rodar local/kind, mas ainda
-   **não foram testados fim a fim via TCP/k8s** — só a via em memória (`StoreNodeTest`).
-4. Épocas + promoção automática quando o primário cai.
-5. Hooks de falha nos 3 momentos de F2.
-6. Overlays k8s + adaptar `scripts/run-experiment.sh`/`run-suite.sh` para o cenário de Store.
-7. `verify_store.py` + métricas do enunciado (tempo sem atender, tempo de recuperação, latência
-   mediana/p95, repetições de efeito).
-8. `docs/protocolo-tp3.md`, atualizar README, montar os slides (10–15).
+3. ✅ `StoreClient` plugado em `Node.enter()`, condicionado a `STORE_ENABLED=true`.
+4. ✅ Épocas + eleição/promoção automática (fencing) quando o primário cai — seção 3.
+5. ✅ Hooks de falha nos 3 momentos de F2 + chance probabilística — seção 4.
+6. ✅ `StoreHttp` + aba "TP3" do painel — seção 6.
+7. ✅ Overlays k8s (`queda-store`, `queda-chance`) + `scripts/local-run.sh STORE_ENABLED=true`.
+8. ✅ `verify_store.py` — seção 5 (métricas de tempo ficam para depois, ver limitação).
+9. Pendente: rodar `mvn -q test` de verdade (o ambiente onde isto foi escrito não tem Maven/JDK de
+   desenvolvimento, só o JRE) e os slides do seminário.

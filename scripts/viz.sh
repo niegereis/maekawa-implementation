@@ -6,7 +6,9 @@
 #             http://127.0.0.1:7380
 #   --k8s     segue `kubectl logs -f` dos pods de maekawa e mantém sozinho um port-forward do
 #             observador em 127.0.0.1:18080, refeito a cada rodada (o pod do observador é recriado)
-# OBSERVER_URL (desliga o port-forward próprio), LIVE_DIR e K8S_NAMESPACE sobrescrevem os padrões.
+# OBSERVER_URL e STORE_URLS (desligam os port-forwards próprios), LIVE_DIR e K8S_NAMESPACE
+# sobrescrevem os padrões. Sem --k8s, STORE_URLS cai no padrão do scripts/local-run.sh
+# (STORE_ENABLED=true, BASE=7200): http://127.0.0.1:7700,7701,7702.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "${1:-}" = "--k8s" ]; then
@@ -15,6 +17,10 @@ if [ "${1:-}" = "--k8s" ]; then
   if [ -z "${OBSERVER_URL:-}" ]; then
     export VIZ_PORT_FORWARD=18080
     export OBSERVER_URL="http://127.0.0.1:18080"
+  fi
+  if [ -z "${STORE_URLS:-}" ]; then
+    export VIZ_STORE_PORT_FORWARD=18081   # store-0..store-2 em 18081..18083
+    export STORE_URLS="http://127.0.0.1:18081,http://127.0.0.1:18082,http://127.0.0.1:18083"
   fi
 fi
 PORT="${1:-8765}"

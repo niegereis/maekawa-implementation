@@ -12,11 +12,12 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * Usado pelo no do Cluster Sync para escrever em R. Contata um endpoint qualquer do Store;
- * se nao for o primario, segue o REDIRECT. Nao tenta adivinhar o primario sozinho - isso e
- * responsabilidade do Store, que e quem sabe sua propria topologia.
+ * se nao for o primario, segue o REDIRECT. Se o endpoint nao responder a tempo (pode estar
+ * caido, ou foi destituido por uma eleicao e nem sabe dizer para quem redirecionar), tenta o
+ * proximo da lista - nao tenta adivinhar quem e o primario atual, so vai rodando ate achar.
  */
 public final class StoreClient implements AutoCloseable {
-    private static final long WRITE_TIMEOUT_MS = 10_000;
+    private static final long WRITE_TIMEOUT_MS = 4_000;
 
     private final StoreTransport transport;
     private final List<String> endpoints;
@@ -35,9 +36,11 @@ public final class StoreClient implements AutoCloseable {
         if (fut != null) fut.complete(m);
     }
 
-    /** Bloqueia ate COMMITTED ou UNKNOWN (timeout ou qualquer resposta que nao feche o contrato). */
+    /** Bloqueia ate COMMITTED ou UNKNOWN (sem resposta apos esgotar todos os membros, ou resposta que nao feche o contrato). */
     public StoreResult write(RequestId id, String op) {
         String target = lastKnownPrimary;
+        int round = endpoints.indexOf(target);
+        if (round < 0) round = 0;
         int maxHops = endpoints.size() + 1;
         for (int hop = 0; hop < maxHops; hop++) {
             CompletableFuture<StoreMessage> fut = new CompletableFuture<>();
@@ -48,7 +51,11 @@ public final class StoreClient implements AutoCloseable {
                 reply = fut.get(WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
                 waiting.remove(id);
-                return StoreResult.unknown(id);
+                // sem resposta: pode estar caido ou destituido sem conseguir nem redirecionar;
+                // tenta o proximo membro da lista em vez de desistir de uma vez
+                round = (round + 1) % endpoints.size();
+                target = endpoints.get(round);
+                continue;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return StoreResult.unknown(id);
@@ -61,6 +68,7 @@ public final class StoreClient implements AutoCloseable {
                 continue;
             }
             if (reply.type() == StoreMessageType.COMMITTED) {
+                lastKnownPrimary = target;
                 return StoreResult.committed(id, reply.seq(), reply.counterValue());
             }
             return StoreResult.unknown(id);

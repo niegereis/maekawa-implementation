@@ -34,3 +34,9 @@ data:
   # --- rede (nao mudar entre overlays)
   PEER_ADDR_PATTERN: "sync-%d.sync.maekawa.svc.cluster.local:7000"
   OBSERVER_ADDR: "observer.maekawa.svc.cluster.local:7100"
+  # --- Cluster Store (TP3, trilha A1 + familia de falha F2)
+  STORE_ENABLED: "false"          # true: enter() escreve de verdade no Store em vez de dormir na secao critica
+  STORE_MEMBERS: "3"              # store-0..store-2; primario inicial = store-0, eleicao decide o resto
+  STORE_ADDR_PATTERN: "store-%d.store.maekawa.svc.cluster.local:7400"
+  STORE_LOG_DIR: "/data"          # persistencia local append-only de cada membro (emptyDir no pod)
+  STORE_CRASH_CHANCE: "0"         # chance (0..1) do primario cair a cada WRITE; tambem ajustavel ao vivo (POST /chance)

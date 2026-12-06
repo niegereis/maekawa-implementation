@@ -51,14 +51,17 @@ src/main/java/br/ufop/bcc362/maekawa/
   client/Client.java        gera pedidos, espera COMMITTED
   observer/Observer.java    conta ativos em R, grava VIOLATION, guarda e anuncia o modo (épocas)
   observer/ObserverHttp.java API HTTP do frontend: /mode, /stats, /healthz
+  store/                    TP3 (trilha A1): StoreNode (primário/backup, eleição, falhas F2),
+                            StoreClient, StoreHttp (API /status, /fault, /crash, /revive, /chance)
 src/test/java/...           QuorumTest, PriorityTest, VoterTest, RequesterTest, DeadlockScenarioTest, ClusterContentionTest,
-                            ModeSwitchTest, ObserverHttpTest
-k8s/base                    namespace, ConfigMap, StatefulSet sync (7), Deployment observer, Job clients (7, indexado)
-k8s/overlays/*              sem-protocolo · deadlock · normal · alta-contencao · desigual
+                            ModeSwitchTest, ObserverHttpTest, StoreNodeTest
+k8s/base                    namespace, ConfigMap, StatefulSet sync (7) e store (3), Deployment observer, Job clients
+k8s/overlays/*              sem-protocolo · deadlock · normal · alta-contencao · desigual · queda-store · queda-chance
 k8s/observability           Grafana + Loki + Promtail (logs ao vivo; sem LoadBalancer)
-viz/                        replay dos 7 nós a partir dos JSON Lines
+viz/                        painel (ao vivo, replay, grupos, fila, TP3) a partir dos JSON Lines
 infra/oci/                  Terraform Always Free (A1.Flex + VCN + NSG SSH) e cloud-init do k3s
-scripts/                    local-run.sh · kind-up.sh · oci-*.sh · run-experiment.sh · verify.py · viz.sh · obs-up.sh
+scripts/                    local-run.sh · kind-up.sh · oci-*.sh · run-experiment.sh · verify.py ·
+                            verify_store.py · viz.sh · obs-up.sh
 ```
 
 ## Rodar
@@ -111,6 +114,40 @@ Como funciona:
 - **Reinício:** ao subir, o nó manda `MODE_QUERY` e adota a resposta. Se o observador reiniciar, ele volta ao `SYNC_ENABLED` do ConfigMap, na época 0, e reanuncia o modo a cada nó no primeiro contato. Por isso o observador e os nós precisam ler o mesmo `SYNC_ENABLED` (no cluster, ambos usam o ConfigMap `experiment`).
 
 O `verify.py` continua avaliando a rodada inteira: numa rodada `normal` em que o Maekawa foi desligado no meio, ele vai acusar as violações da época sem protocolo. Para comparar as fases, use `GET /stats` ou os campos `epoch`/`transition` dos eventos `VIOLATION`.
+
+### TP3: Cluster Store (primário + 2 backups, trilha A1)
+
+`STORE_ENABLED=true` faz `Node.enter()` escrever de verdade no Cluster Store (3 processos,
+`store-0..store-2`) em vez de dormir na seção crítica simulada. Local:
+
+```bash
+STORE_ENABLED=true scripts/local-run.sh 10 0 0      # rodada finita, 10 acessos por cliente
+python3 scripts/verify_store.py logs/local/<timestamp>
+```
+
+Primário inicial é `store-0`, mas **quem é primário muda em tempo de execução**: eleição por época,
+vence quem tiver o log mais completo (não o menor id). Cada membro expõe uma API HTTP (`StoreHttp`,
+porta `STORE_HTTP_PORT`, padrão `7500` + ordinal local) para a família de falha F2:
+
+| Rota | O que faz |
+|---|---|
+| `GET /status` | época, se é primário, contador de R, caído?, chance de queda, falha armada |
+| `POST /fault` | `{"point": "idle"\|"received_unconfirmed"\|"during_propagation"}` — os 3 momentos de F2 |
+| `POST /crash` | cai agora (equivalente a `point: idle`) |
+| `POST /revive` | volta a responder (simula o restart do processo) |
+| `POST /chance` | `{"value": 0.0..1.0}` — chance de cair a cada escrita recebida como primário |
+
+```bash
+curl -s localhost:7700/status
+curl -s -XPOST -H 'Content-Type: application/json' -d '{"point":"during_propagation"}' localhost:7700/fault
+curl -s -XPOST -H 'Content-Type: application/json' -d '{"value":0.05}' localhost:7700/chance
+```
+
+O painel (`scripts/viz.sh`) tem uma aba **TP3** com um cartão por membro (primário/backup, época,
+contador, se caiu e por quê) e os mesmos botões acima. Em Kubernetes: `k8s/overlays/queda-store`
+(dispara a falha ao vivo pelo painel) e `k8s/overlays/queda-chance` (`STORE_CRASH_CHANCE=0.05` desde a
+subida). Detalhes do protocolo, da eleição e as limitações conhecidas (sem *catch-up* de log na
+promoção) estão em [`docs/plano-tp3.md`](docs/plano-tp3.md).
 
 ### Kubernetes local (kind)
 

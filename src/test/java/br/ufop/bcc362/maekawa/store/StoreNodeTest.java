@@ -87,4 +87,44 @@ class StoreNodeTest {
         }
         assertEquals(5, primary.history().size());
     }
+
+    @Test
+    void quedaIdleEReviveVoltamAResponder() {
+        primary.armFault(br.ufop.bcc362.maekawa.store.StoreFaultPoint.IDLE);
+        assertTrue(primary.crashed());
+        StoreResult duranteQueda = client.write(new RequestId(0, 1), "INCR");
+        assertEquals(StoreResult.Status.UNKNOWN, duranteQueda.status());
+        primary.revive();
+        assertFalse(primary.crashed());
+        StoreResult depoisDeReviver = client.write(new RequestId(0, 1), "INCR");
+        assertEquals(StoreResult.Status.COMMITTED, depoisDeReviver.status());
+    }
+
+    @Test
+    void pontoDuranteAPropagacaoDeixaUnknownMasBackupsPodemTerAplicado() {
+        primary.armFault(br.ufop.bcc362.maekawa.store.StoreFaultPoint.DURING_PROPAGATION);
+        StoreResult r = client.write(new RequestId(0, 1), "INCR");
+        assertEquals(StoreResult.Status.UNKNOWN, r.status());
+        assertTrue(primary.crashed());
+    }
+
+    @Test
+    void primarioCaidoLevaAEleicaoDeUmBackupEAsEscritasContinuam() throws InterruptedException {
+        client.write(new RequestId(0, 1), "INCR"); // garante estado replicado antes da queda
+        primary.crashNow("teste de eleicao");
+
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+        boolean promovido = false;
+        while (System.nanoTime() < deadline) {
+            if (backup1.isPrimary() || backup2.isPrimary()) {
+                promovido = true;
+                break;
+            }
+            Thread.sleep(50);
+        }
+        assertTrue(promovido, "nenhum backup assumiu como primario apos a queda");
+
+        StoreResult r = client.write(new RequestId(0, 2), "INCR");
+        assertEquals(StoreResult.Status.COMMITTED, r.status());
+    }
 }
