@@ -1,6 +1,6 @@
 # TP3 — Plano: Cluster Store com primário e backups (A1), falha F2
 
-Diagramas: [arquitetura](arquitetura-tp3.excalidraw) · [fluxo de uma escrita](fluxo-tp3.excalidraw) (abrir em excalidraw.com).
+Diagramas: [arquitetura](arquitetura-tp3.excalidraw) · [fluxo de uma escrita](fluxo-tp3.excalidraw) · [falhas F2 e eleição](falhas-eleicao-tp3.excalidraw) (abrir em excalidraw.com).
 
 Trilha A1 (primário e backups, intermediário) + família de falha F2 (elemento do Cluster Store).
 Cluster Sync (Maekawa, 7 nós) e clientes do TP2 são reaproveitados sem mudança de protocolo de

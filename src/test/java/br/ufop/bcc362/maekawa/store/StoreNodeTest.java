@@ -89,11 +89,16 @@ class StoreNodeTest {
     }
 
     @Test
-    void quedaIdleEReviveVoltamAResponder() {
+    void quedaIdleEReviveVoltamAResponder() throws InterruptedException {
         primary.armFault(br.ufop.bcc362.maekawa.store.StoreFaultPoint.IDLE);
         assertTrue(primary.crashed());
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < deadline && !backup1.isPrimary() && !backup2.isPrimary()) {
+            Thread.sleep(50);
+        }
+        assertTrue(backup1.isPrimary() || backup2.isPrimary(), "nenhum backup assumiu apos a queda ociosa");
         StoreResult duranteQueda = client.write(new RequestId(0, 1), "INCR");
-        assertEquals(StoreResult.Status.UNKNOWN, duranteQueda.status());
+        assertEquals(StoreResult.Status.COMMITTED, duranteQueda.status());
         primary.revive();
         assertFalse(primary.crashed());
         StoreResult depoisDeReviver = client.write(new RequestId(0, 1), "INCR");
@@ -126,5 +131,18 @@ class StoreNodeTest {
 
         StoreResult r = client.write(new RequestId(0, 2), "INCR");
         assertEquals(StoreResult.Status.COMMITTED, r.status());
+    }
+
+    @Test
+    void unicoNoVivoAssumeQuandoOsOutrosDoisEstaoCaidos() throws InterruptedException {
+        client.write(new RequestId(0, 1), "INCR");
+        primary.crashNow("teste");
+        backup2.crashNow("teste");
+
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
+        while (System.nanoTime() < deadline && !backup1.isPrimary()) {
+            Thread.sleep(50);
+        }
+        assertTrue(backup1.isPrimary(), "o unico no vivo nao assumiu o primario");
     }
 }

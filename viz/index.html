@@ -156,6 +156,7 @@
     #tp3-diagram text.node-role.crashed { fill: var(--danger); }
     #tp3-members { display: flex; flex-direction: column; gap: 10px; }
     .store-card { border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .store-card.primary { border-color: var(--amber); }
     .store-card.crashed { border-color: var(--danger); }
     .store-card .row { flex-wrap: wrap; }
     .store-card .mini { font-size: 11px; padding: 1px 6px; }
@@ -1530,6 +1531,8 @@
       idle: "Ocioso", received_unconfirmed: "Recebido, sem confirmar", during_propagation: "Durante a propagação"
     };
     let tp3Count = -1;
+    let storeMembers = [];
+    let storePollGen = 0;
 
     function storeCard(i) {
       const card = document.createElement("div");
@@ -1569,14 +1572,25 @@
 
     async function storeAction(i, action, body) {
       tp3Status.textContent = "";
+      storePollGen++; // uma leitura que saiu antes do clique não pode repor o estado velho
       try {
         const res = await fetch(`/api/store/${i}/${action}`, {
           method: "POST",
+          cache: "no-store",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body || {})
         });
         const data = await res.json();
-        if (!res.ok) tp3Status.textContent = data.error || `erro ${res.status}`;
+        if (!res.ok) {
+          tp3Status.textContent = data.error || `erro ${res.status}`;
+        } else if (data && data.name) {
+          const next = storeMembers.slice();
+          const at = next.findIndex((m) => m && m.name === data.name);
+          if (at >= 0) next[at] = data;
+          else next[i] = data;
+          storeMembers = next;
+          renderStore(storeMembers);
+        }
       } catch (err) {
         tp3Status.textContent = String(err);
       } finally {
@@ -1585,16 +1599,35 @@
     }
 
     // ------------------------------------------------------------ diagrama: quem é primário e quem são os backups
-    const SVGNS = "http://www.w3.org/2000/svg";
     const tp3Diagram = document.getElementById("tp3-diagram");
     let diagramCount = -1;
     const DIAGRAM_CX = 160, DIAGRAM_CY = 100, DIAGRAM_R = 68, NODE_R = 24;
 
-    function diagramPositions(n) {
+    /** O primário atual fica no topo; os demais giram em volta, na ordem dos ids. */
+    function diagramPositions(n, primaryIdx) {
+      const shift = primaryIdx == null ? 0 : primaryIdx;
       return Array.from({ length: n }, (_, i) => {
-        const a = (-90 + i * (360 / n)) * Math.PI / 180;
+        const a = (-90 + ((i - shift + n) % n) * (360 / n)) * Math.PI / 180;
         return { x: DIAGRAM_CX + DIAGRAM_R * Math.cos(a), y: DIAGRAM_CY + DIAGRAM_R * Math.sin(a) };
       });
+    }
+
+    /**
+     * Visão do cluster, não a de um nó caído. Um processo caído congela a própria época e
+     * continua se dizendo primário; quem está vivo e na época mais alta é quem vale.
+     */
+    function clusterPrimaryIndex(members) {
+      const ranked = members
+        .map((m, i) => ({ m, i }))
+        .filter(({ m }) => !m.error)
+        .sort((a, b) => {
+          if (!!a.m.crashed !== !!b.m.crashed) return a.m.crashed ? 1 : -1;
+          return (b.m.epoch || 0) - (a.m.epoch || 0);
+        });
+      const view = ranked[0] && ranked[0].m;
+      if (!view || !view.primary_name) return null;
+      const idx = Number(String(view.primary_name).split("-")[1]);
+      return Number.isNaN(idx) ? null : idx;
     }
 
     function svgEl(tag, attrs) {
@@ -1630,30 +1663,30 @@
       });
     }
 
-    function primaryIndexOf(members) {
-      for (const m of members) {
-        if (!m.error && m.primary_name) {
-          const idx = Number(String(m.primary_name).split("-")[1]);
-          if (!Number.isNaN(idx)) return idx;
-        }
-      }
-      return null;
-    }
-
     function renderDiagram(members) {
       if (members.length !== diagramCount) buildDiagram(members.length);
-      const pos = diagramPositions(members.length);
-      const primaryIdx = primaryIndexOf(members);
+      const primaryIdx = clusterPrimaryIndex(members);
+      const pos = diagramPositions(members.length, primaryIdx);
       const primaryCrashed = primaryIdx != null && !!(members[primaryIdx] && members[primaryIdx].crashed);
       members.forEach((m, i) => {
         const circle = document.querySelector(`#tp3-node-${i} .node-circle`);
         const role = document.querySelector(`#tp3-node-${i} .node-role`);
+        const label = document.querySelector(`#tp3-node-${i} .node-label`);
         if (!circle || !role) return;
-        const isPrimary = i === primaryIdx;
-        circle.classList.toggle("primary", isPrimary && !m.error);
+        const p = pos[i];
+        circle.setAttribute("cx", p.x);
+        circle.setAttribute("cy", p.y);
+        role.setAttribute("x", p.x);
+        role.setAttribute("y", p.y - 6);
+        if (label) {
+          label.setAttribute("x", p.x);
+          label.setAttribute("y", p.y + 8);
+        }
+        const isPrimary = i === primaryIdx && !m.crashed && !m.error;
+        circle.classList.toggle("primary", isPrimary);
         circle.classList.toggle("crashed", !!m.crashed);
         circle.classList.toggle("error", !!m.error);
-        role.classList.toggle("primary", isPrimary && !m.error);
+        role.classList.toggle("primary", isPrimary);
         role.classList.toggle("crashed", !!m.crashed);
         role.textContent = m.error ? "sem resposta" : m.crashed ? "caído" : isPrimary ? "primário" : "backup";
       });
@@ -1682,14 +1715,19 @@
         tp3Count = members.length;
         tp3Members.replaceChildren(...Array.from({ length: tp3Count }, (_, i) => storeCard(i)));
       }
+      const primaryIdx = clusterPrimaryIndex(members);
       members.forEach((m, i) => {
         const card = tp3Members.children[i];
         if (!card) return;
+        const isPrimary = i === primaryIdx && !m.crashed && !m.error;
+        card.classList.toggle("primary", isPrimary);
         card.classList.toggle("crashed", !!m.crashed);
         document.getElementById(`tp3-dot-${i}`).className = "dot " + (m.error ? "down" : m.crashed ? "down" : "up");
-        const role = card.querySelector(".role");
-        role.className = "pill mini " + (m.primary ? "on" : "");
-        role.textContent = m.error ? "sem resposta" : m.primary ? "primário" : "backup";
+        const role = card.querySelector(".role") || card.querySelector(".pill");
+        if (role) {
+          role.className = "pill role mini " + (isPrimary ? "on" : m.crashed ? "off" : "");
+          role.textContent = m.error ? "sem resposta" : m.crashed ? "caído" : isPrimary ? "primário" : "backup";
+        }
         const fields = document.getElementById(`tp3-fields-${i}`);
         if (m.error) {
           fields.textContent = "sem resposta deste membro (abra por scripts/viz.sh ou STORE_ENABLED=true)";
@@ -1704,12 +1742,16 @@
     }
 
     async function pollStore() {
+      const gen = ++storePollGen;
       try {
-        const res = await fetch("/api/store");
+        const res = await fetch("/api/store", { cache: "no-store" });
         const data = await res.json();
+        if (gen !== storePollGen) return;
+        storeMembers = data.members || [];
         tp3Conn.textContent = "conectado";
-        renderStore(data.members || []);
+        renderStore(storeMembers);
       } catch (err) {
+        if (gen !== storePollGen) return;
         tp3Conn.textContent = "painel fora do ar";
       }
     }

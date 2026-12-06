@@ -35,8 +35,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * ultimo seq do log) a todos. Quem recebe so vota a favor se o candidato estiver pelo menos tao
  * atualizado quanto ele mesmo - o enunciado pede explicitamente para nao promover so pelo menor
  * ID. Com a maioria de votos o candidato se promove e manda PROMOTE a todos (inclusive o
- * primario antigo, que se destitui e aborta qualquer escrita pendente como primario). Epoca so
- * cresce: uma mensagem com epoca menor que a atual e sempre ignorada (fencing).
+ * primario antigo, que se destitui e aborta qualquer escrita pendente como primario). Se ninguem
+ * responde (os outros estao caidos), o proprio voto basta depois de mais um timeout: senao o
+ * ultimo no vivo ficaria backup para sempre. Epoca so cresce: uma mensagem com epoca menor que
+ * a atual e sempre ignorada (fencing).
  */
 public final class StoreNode implements AutoCloseable {
     private static final long REPLICATE_ACK_TIMEOUT_MS = 5_000;
@@ -59,6 +61,8 @@ public final class StoreNode implements AutoCloseable {
     private final Object electionLock = new Object();
     private long myCandidateEpoch = -1;
     private Set<String> electionAcks;
+    /** Alguem vivo recusou esta candidatura (tem log mais novo). Nao promove sozinho nesse caso. */
+    private boolean electionNacked;
 
     private volatile boolean crashed;
     private volatile double crashChance;
@@ -182,7 +186,7 @@ public final class StoreNode implements AutoCloseable {
             case HEARTBEAT -> handleHeartbeat(m);
             case ELECTION -> handleElection(m);
             case ELECTION_ACK -> handleElectionAck(m);
-            case ELECTION_NACK -> { /* o candidato so precisa saber que nao contou o voto */ }
+            case ELECTION_NACK -> noteElectionNack(m);
             case PROMOTE -> handlePromote(m);
             default -> System.err.println(cfg.selfName() + ": mensagem inesperada " + m.type());
         }
@@ -306,6 +310,7 @@ public final class StoreNode implements AutoCloseable {
             myCandidateEpoch = newEpoch;
             electionAcks = ConcurrentHashMap.newKeySet();
             electionAcks.add(cfg.selfName());
+            electionNacked = false;
         }
         long mySeq = lastSeq();
         System.err.println(cfg.selfName() + ": inicia eleicao para epoca " + newEpoch + " (seq=" + mySeq + ")");
@@ -313,7 +318,25 @@ public final class StoreNode implements AutoCloseable {
             transport.send(new StoreMessage(StoreMessageType.ELECTION, cfg.selfName(), peer, null, null,
                     newEpoch, mySeq, null, null));
         }
-        maybeWinElection(newEpoch);
+        maybeWinElection(newEpoch, false);
+        long started = newEpoch;
+        scheduler.schedule(() -> finishUnansweredElection(started), electionTimeoutMs(), TimeUnit.MILLISECONDS);
+    }
+
+    /** Sem ACK e sem NACK: os outros nao estao respondendo. O ultimo no vivo assume. */
+    private void finishUnansweredElection(long candidateEpoch) {
+        boolean alone;
+        synchronized (electionLock) {
+            alone = electionAcks != null && candidateEpoch == myCandidateEpoch && !electionNacked
+                    && electionAcks.size() < cfg.quorum();
+        }
+        if (alone) maybeWinElection(candidateEpoch, true);
+    }
+
+    private void noteElectionNack(StoreMessage m) {
+        synchronized (electionLock) {
+            if (m.epoch() == myCandidateEpoch) electionNacked = true;
+        }
     }
 
     private void handleElection(StoreMessage m) {
@@ -343,16 +366,19 @@ public final class StoreNode implements AutoCloseable {
             if (electionAcks == null || m.epoch() != myCandidateEpoch) return;
             electionAcks.add(m.from());
         }
-        maybeWinElection(m.epoch());
+        maybeWinElection(m.epoch(), false);
     }
 
-    private void maybeWinElection(long candidateEpoch) {
+    private void maybeWinElection(long candidateEpoch, boolean alone) {
         boolean won;
         synchronized (electionLock) {
-            won = electionAcks != null && candidateEpoch == myCandidateEpoch && electionAcks.size() >= cfg.quorum();
+            int need = alone ? 1 : cfg.quorum();
+            won = electionAcks != null && candidateEpoch == myCandidateEpoch && electionAcks.size() >= need
+                    && (!alone || !electionNacked);
             if (won) {
                 myCandidateEpoch = -1;
                 electionAcks = null;
+                electionNacked = false;
             }
         }
         if (!won) return;
@@ -370,6 +396,7 @@ public final class StoreNode implements AutoCloseable {
             if (m.epoch() >= myCandidateEpoch) {
                 myCandidateEpoch = -1;
                 electionAcks = null;
+                electionNacked = false;
             }
         }
     }
