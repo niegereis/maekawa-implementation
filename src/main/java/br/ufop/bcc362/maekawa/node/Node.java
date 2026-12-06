@@ -7,6 +7,8 @@ import br.ufop.bcc362.maekawa.common.MessageType;
 import br.ufop.bcc362.maekawa.common.Priority;
 import br.ufop.bcc362.maekawa.common.RequestId;
 import br.ufop.bcc362.maekawa.common.Transport;
+import br.ufop.bcc362.maekawa.store.StoreClient;
+import br.ufop.bcc362.maekawa.store.StoreResult;
 
 import java.util.Map;
 import java.util.Set;
@@ -64,6 +66,8 @@ public final class Node implements AutoCloseable {
     private final AtomicReference<long[]> think = new AtomicReference<>();
     /** Sorteio da duracao da secao critica, com a semente de cfg.seed() (Random e thread-safe). */
     private final Random rnd;
+    /** null = secao critica simulada (TP2); presente = escreve de verdade no Cluster Store (TP3). */
+    private final StoreClient storeClient;
 
     public record CriticalSection(long minMs, long maxMs) {
         public CriticalSection {
@@ -77,19 +81,24 @@ public final class Node implements AutoCloseable {
 
     /** No com log padrao (stdout em JSON Lines). */
     public Node(NodeConfig cfg, Quorum quorum, Transport transport) {
-        this(cfg, quorum, transport, new EventLog(NodeConfig.nodeName(cfg.pid()), cfg.pid()));
+        this(cfg, quorum, transport, new EventLog(NodeConfig.nodeName(cfg.pid()), cfg.pid()), null);
+    }
+
+    public Node(NodeConfig cfg, Quorum quorum, Transport transport, EventLog log) {
+        this(cfg, quorum, transport, log, null);
     }
 
     /**
      * Monta os dois papeis: Requester pede votos ao quorum S_i deste no; Voter concede o voto
      * deste no a um pedido por vez. Os dois enviam mensagens pelo sendProtocol.
      */
-    public Node(NodeConfig cfg, Quorum quorum, Transport transport, EventLog log) {
+    public Node(NodeConfig cfg, Quorum quorum, Transport transport, EventLog log, StoreClient storeClient) {
         this.cfg = cfg;
         this.name = NodeConfig.nodeName(cfg.pid());
         this.quorum = quorum;
         this.transport = transport;
         this.log = log;
+        this.storeClient = storeClient;
         Outbox out = this::sendProtocol;
         this.requester = new Requester(cfg.pid(), quorum.votersOf(cfg.pid()), out);
         this.voter = new Voter(cfg.pid(), cfg.variant(), out);
@@ -203,10 +212,19 @@ public final class Node implements AutoCloseable {
         long epoch = admitted.getOrDefault(id, mode.get()).epoch();
         registerWithObserver(MessageType.BEGIN, MessageType.BEGIN_ACK, id, epoch);
         log.local("ENTER", id, clock.now());
-        CriticalSection c = cs.get();
-        long ms = c.minMs() + (c.maxMs() > c.minMs() ? Math.floorMod(rnd.nextLong(), c.maxMs() - c.minMs() + 1) : 0);
-        Thread.sleep(ms);
-        log.local("EXIT", id, clock.now(), null, Map.of("held_ms", ms));
+        if (storeClient != null) {
+            StoreResult r = storeClient.write(id, "INCR");
+            Map<String, Object> extra = new java.util.HashMap<>();
+            extra.put("status", r.status().name());
+            extra.put("seq", r.seq());
+            if (r.counterValue() != null) extra.put("counter", r.counterValue());
+            log.local("STORE_RESULT", id, clock.now(), null, extra);
+        } else {
+            CriticalSection c = cs.get();
+            long ms = c.minMs() + (c.maxMs() > c.minMs() ? Math.floorMod(rnd.nextLong(), c.maxMs() - c.minMs() + 1) : 0);
+            Thread.sleep(ms);
+            log.local("EXIT", id, clock.now(), null, Map.of("held_ms", ms));
+        }
         registerWithObserver(MessageType.END, MessageType.END_ACK, id, epoch);
     }
 

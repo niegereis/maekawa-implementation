@@ -10,8 +10,15 @@ import br.ufop.bcc362.maekawa.node.Variant;
 import br.ufop.bcc362.maekawa.common.EventLog;
 import br.ufop.bcc362.maekawa.observer.Observer;
 import br.ufop.bcc362.maekawa.observer.ObserverHttp;
+import br.ufop.bcc362.maekawa.store.FileAppendPersistence;
+import br.ufop.bcc362.maekawa.store.StoreClient;
+import br.ufop.bcc362.maekawa.store.StoreNode;
+import br.ufop.bcc362.maekawa.store.StoreNodeConfig;
+import br.ufop.bcc362.maekawa.store.StoreTcpTransport;
 
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.Function;
 
@@ -37,6 +44,11 @@ import java.util.function.Function;
  *           (ex.: ACCESSES_BY_CLIENT="1,1,1,0,0,0,0" no cenario de deadlock).
  * observer: LISTEN_PORT=7100, SYNC_ENABLED=true|false (modo da epoca 0, o mesmo dos nos),
  *           HTTP_PORT=8080 (API /mode e /stats para o frontend; 0 desliga), HTTP_CORS_ORIGIN="*"
+ * store:    PROCESS_ID (ou HOSTNAME store-i), LISTEN_PORT=7400, STORE_MEMBERS=3,
+ *           STORE_LOG_DIR (opcional, persistencia em arquivo append-only)
+ *
+ * node com STORE_ENABLED=true escreve de verdade no Cluster Store em vez de dormir na secao
+ * critica (TP3): STORE_ADDR_PATTERN (padrao "store-%d.store:7400"), STORE_MEMBERS=3.
  */
 public final class Main {
     public static void main(String[] args) throws Exception {
@@ -45,8 +57,9 @@ public final class Main {
             case "node" -> runNode();
             case "client" -> runClient();
             case "observer" -> runObserver();
+            case "store" -> runStore();
             default -> {
-                System.err.println("ROLE invalido: " + role + " (node|client|observer)");
+                System.err.println("ROLE invalido: " + role + " (node|client|observer|store)");
                 System.exit(2);
             }
         }
@@ -68,7 +81,9 @@ public final class Main {
         DeliveryGate gate = DeliveryGate.parse(env("GATE_HOLD", ""));
         TcpTransport transport = new TcpTransport(NodeConfig.nodeName(pid), envInt("LISTEN_PORT", 7000), resolver(), gate,
                 gate.isEmpty() ? 0 : envLong("GATE_RELEASE_AFTER_MS", 3000));
-        Node node = new Node(cfg, Quorum.forSize(envInt("N_NODES", 7)), transport);
+        StoreClient storeClient = envBool("STORE_ENABLED", false) ? storeClient(pid) : null;
+        Node node = new Node(cfg, Quorum.forSize(envInt("N_NODES", 7)), transport,
+                new EventLog(NodeConfig.nodeName(pid), pid), storeClient);
         node.start();
 
         Runtime.getRuntime().addShutdownHook(new Thread(node::close));
@@ -92,6 +107,39 @@ public final class Main {
             client.run();
             System.exit(client.timedOut() > 0 ? 1 : 0);
         }
+    }
+
+    /**
+     * ROLE=store: PROCESS_ID (ou HOSTNAME store-i), LISTEN_PORT=7400, STORE_MEMBERS=3,
+     * STORE_LOG_DIR (opcional; sem ele, sem persistencia em disco - so para teste local rapido).
+     */
+    private static void runStore() throws Exception {
+        int pid = envInt("PROCESS_ID", -1);
+        if (pid < 0) pid = StoreNodeConfig.pidOf(env("HOSTNAME", "store-0"));
+        int n = envInt("STORE_MEMBERS", 3);
+        StoreNodeConfig cfg = StoreNodeConfig.defaults(pid, n);
+        String logDir = env("STORE_LOG_DIR", "");
+        if (!logDir.isBlank()) {
+            cfg = cfg.withPersistence(new FileAppendPersistence(Path.of(logDir, cfg.selfName() + ".log")));
+        }
+        StoreTcpTransport transport = new StoreTcpTransport(cfg.selfName(), envInt("LISTEN_PORT", 7400), storeResolver());
+        StoreNode store = new StoreNode(cfg, transport);
+        store.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(store::close));
+        new CountDownLatch(1).await();
+    }
+
+    /** Monta o StoreClient de um no do Sync: todos os membros do Store como endpoints possiveis. */
+    private static StoreClient storeClient(int syncPid) {
+        int n = envInt("STORE_MEMBERS", 3);
+        List<String> endpoints = StoreNodeConfig.defaults(0, n).memberNames();
+        StoreTcpTransport transport = new StoreTcpTransport("sync-" + syncPid + "-store-client", 0, storeResolver());
+        return new StoreClient(transport, endpoints);
+    }
+
+    private static Function<String, InetSocketAddress> storeResolver() {
+        String pattern = env("STORE_ADDR_PATTERN", "store-%d.store:7400");
+        return name -> parse(String.format(pattern, StoreNodeConfig.pidOf(name)));
     }
 
     private static void runObserver() throws Exception {
