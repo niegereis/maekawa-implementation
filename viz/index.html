@@ -143,6 +143,17 @@
     .cs input[type="number"] { width: 78px; background: #11151c; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: inherit; }
     .cs .row { flex-wrap: wrap; }
     .cs select { background: #11151c; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font: inherit; }
+    #tp3-diagram { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #11151c; }
+    #tp3-diagram .edge { stroke: var(--muted); stroke-width: 2; marker-end: url(#tp3-arrow); fill: none; }
+    #tp3-diagram .edge.crashed-src { stroke: var(--danger); stroke-dasharray: 4 3; }
+    #tp3-diagram circle.node-circle { stroke-width: 2; stroke: var(--line); fill: #1c222c; }
+    #tp3-diagram circle.node-circle.primary { stroke: var(--amber); fill: #3a331f; }
+    #tp3-diagram circle.node-circle.crashed { stroke: var(--danger); fill: #3a2226; }
+    #tp3-diagram circle.node-circle.error { stroke: var(--muted); fill: #1c222c; opacity: .5; }
+    #tp3-diagram text.node-label { fill: var(--text); font-size: 11px; text-anchor: middle; }
+    #tp3-diagram text.node-role { fill: var(--muted); font-size: 9px; text-anchor: middle; }
+    #tp3-diagram text.node-role.primary { fill: var(--amber); }
+    #tp3-diagram text.node-role.crashed { fill: var(--danger); }
     #tp3-members { display: flex; flex-direction: column; gap: 10px; }
     .store-card { border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
     .store-card.crashed { border-color: var(--danger); }
@@ -353,6 +364,7 @@
           <p class="note">Trilha A1 (primário + 2 backups) e família de falha F2: o primário cai em 3 momentos
             (ocioso, recebido mas não confirmado, durante a propagação) ou por uma chance configurável a cada
             escrita. Quem assume depois não é sempre o menor id: vence quem tiver o log mais completo.</p>
+          <svg id="tp3-diagram" viewBox="0 0 320 190" aria-label="Quem é primário e quem são os backups"></svg>
           <div id="tp3-members"></div>
           <div id="tp3-status" class="note"></div>
         </section>
@@ -1572,7 +1584,100 @@
       }
     }
 
+    // ------------------------------------------------------------ diagrama: quem é primário e quem são os backups
+    const SVGNS = "http://www.w3.org/2000/svg";
+    const tp3Diagram = document.getElementById("tp3-diagram");
+    let diagramCount = -1;
+    const DIAGRAM_CX = 160, DIAGRAM_CY = 100, DIAGRAM_R = 68, NODE_R = 24;
+
+    function diagramPositions(n) {
+      return Array.from({ length: n }, (_, i) => {
+        const a = (-90 + i * (360 / n)) * Math.PI / 180;
+        return { x: DIAGRAM_CX + DIAGRAM_R * Math.cos(a), y: DIAGRAM_CY + DIAGRAM_R * Math.sin(a) };
+      });
+    }
+
+    function svgEl(tag, attrs) {
+      const el = document.createElementNS(SVGNS, tag);
+      for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+      return el;
+    }
+
+    function buildDiagram(n) {
+      diagramCount = n;
+      tp3Diagram.replaceChildren();
+      const defs = svgEl("defs", {});
+      const marker = svgEl("marker", {
+        id: "tp3-arrow", viewBox: "0 0 10 10", refX: "8", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse"
+      });
+      marker.appendChild(svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "#9aa6b6" }));
+      defs.appendChild(marker);
+      tp3Diagram.appendChild(defs);
+      const pos = diagramPositions(n);
+      for (let i = 0; i < n; i++) {
+        tp3Diagram.appendChild(svgEl("line", { id: `tp3-edge-${i}`, class: "edge" }));
+      }
+      pos.forEach((p, i) => {
+        const g = svgEl("g", { id: `tp3-node-${i}` });
+        g.appendChild(svgEl("circle", { class: "node-circle", cx: p.x, cy: p.y, r: NODE_R }));
+        const role = svgEl("text", { class: "node-role", x: p.x, y: p.y - 6 });
+        role.textContent = "…";
+        g.appendChild(role);
+        const label = svgEl("text", { class: "node-label", x: p.x, y: p.y + 8 });
+        label.textContent = `store-${i}`;
+        g.appendChild(label);
+        tp3Diagram.appendChild(g);
+      });
+    }
+
+    function primaryIndexOf(members) {
+      for (const m of members) {
+        if (!m.error && m.primary_name) {
+          const idx = Number(String(m.primary_name).split("-")[1]);
+          if (!Number.isNaN(idx)) return idx;
+        }
+      }
+      return null;
+    }
+
+    function renderDiagram(members) {
+      if (members.length !== diagramCount) buildDiagram(members.length);
+      const pos = diagramPositions(members.length);
+      const primaryIdx = primaryIndexOf(members);
+      const primaryCrashed = primaryIdx != null && !!(members[primaryIdx] && members[primaryIdx].crashed);
+      members.forEach((m, i) => {
+        const circle = document.querySelector(`#tp3-node-${i} .node-circle`);
+        const role = document.querySelector(`#tp3-node-${i} .node-role`);
+        if (!circle || !role) return;
+        const isPrimary = i === primaryIdx;
+        circle.classList.toggle("primary", isPrimary && !m.error);
+        circle.classList.toggle("crashed", !!m.crashed);
+        circle.classList.toggle("error", !!m.error);
+        role.classList.toggle("primary", isPrimary && !m.error);
+        role.classList.toggle("crashed", !!m.crashed);
+        role.textContent = m.error ? "sem resposta" : m.crashed ? "caído" : isPrimary ? "primário" : "backup";
+      });
+      members.forEach((_, i) => {
+        const edge = document.getElementById(`tp3-edge-${i}`);
+        if (!edge) return;
+        if (primaryIdx == null || i === primaryIdx) {
+          edge.style.display = "none";
+          return;
+        }
+        edge.style.display = "";
+        edge.classList.toggle("crashed-src", primaryCrashed);
+        const from = pos[primaryIdx], to = pos[i];
+        const dx = to.x - from.x, dy = to.y - from.y, dist = Math.hypot(dx, dy) || 1;
+        const ux = dx / dist, uy = dy / dist;
+        edge.setAttribute("x1", from.x + ux * NODE_R);
+        edge.setAttribute("y1", from.y + uy * NODE_R);
+        edge.setAttribute("x2", to.x - ux * (NODE_R + 6));
+        edge.setAttribute("y2", to.y - uy * (NODE_R + 6));
+      });
+    }
+
     function renderStore(members) {
+      renderDiagram(members);
       if (members.length !== tp3Count) {
         tp3Count = members.length;
         tp3Members.replaceChildren(...Array.from({ length: tp3Count }, (_, i) => storeCard(i)));
