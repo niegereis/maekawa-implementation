@@ -213,10 +213,13 @@ public final class Node implements AutoCloseable {
         registerWithObserver(MessageType.BEGIN, MessageType.BEGIN_ACK, id, epoch);
         log.local("ENTER", id, clock.now());
         if (storeClient != null) {
+            long t0 = System.nanoTime();
             StoreResult r = storeClient.write(id, "INCR");
             Map<String, Object> extra = new java.util.HashMap<>();
             extra.put("status", r.status().name());
             extra.put("seq", r.seq());
+            extra.put("attempts", r.attempts());
+            extra.put("latency_ms", (System.nanoTime() - t0) / 1_000_000.0);
             if (r.counterValue() != null) extra.put("counter", r.counterValue());
             log.local("STORE_RESULT", id, clock.now(), null, extra);
         } else {

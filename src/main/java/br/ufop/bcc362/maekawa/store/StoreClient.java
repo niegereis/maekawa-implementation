@@ -42,9 +42,11 @@ public final class StoreClient implements AutoCloseable {
         int round = endpoints.indexOf(target);
         if (round < 0) round = 0;
         int maxHops = endpoints.size() + 1;
+        int attempts = 0;
         for (int hop = 0; hop < maxHops; hop++) {
             CompletableFuture<StoreMessage> fut = new CompletableFuture<>();
             waiting.put(id, fut);
+            attempts++;
             transport.send(new StoreMessage(StoreMessageType.WRITE, transport.self(), target, id, op, 0, -1, null, null));
             StoreMessage reply;
             try {
@@ -58,7 +60,7 @@ public final class StoreClient implements AutoCloseable {
                 continue;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return StoreResult.unknown(id);
+                return StoreResult.unknown(id).withAttempts(attempts);
             } catch (ExecutionException e) {
                 throw new IllegalStateException(e);
             }
@@ -69,11 +71,11 @@ public final class StoreClient implements AutoCloseable {
             }
             if (reply.type() == StoreMessageType.COMMITTED) {
                 lastKnownPrimary = target;
-                return StoreResult.committed(id, reply.seq(), reply.counterValue());
+                return StoreResult.committed(id, reply.seq(), reply.counterValue()).withAttempts(attempts);
             }
-            return StoreResult.unknown(id);
+            return StoreResult.unknown(id).withAttempts(attempts);
         }
-        return StoreResult.unknown(id);
+        return StoreResult.unknown(id).withAttempts(attempts);
     }
 
     @Override

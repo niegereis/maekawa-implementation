@@ -121,33 +121,66 @@ O `verify.py` continua avaliando a rodada inteira: numa rodada `normal` em que o
 `store-0..store-2`) em vez de dormir na seção crítica simulada. Local:
 
 ```bash
-STORE_ENABLED=true scripts/local-run.sh 10 0 0      # rodada finita, 10 acessos por cliente
-python3 scripts/verify_store.py logs/local/<timestamp>
+STORE_ENABLED=true scripts/local-run.sh 10 0 0          # rodada finita, 10 acessos por cliente
+python3 scripts/verify_store.py logs/local/<timestamp>  # classifica cada pedido e checa as réplicas
 ```
 
-Primário inicial é `store-0`, mas **quem é primário muda em tempo de execução**: eleição por época,
-vence quem tiver o log mais completo (não o menor id). Cada membro expõe uma API HTTP (`StoreHttp`,
-porta `STORE_HTTP_PORT`, padrão `7500` + ordinal local) para a família de falha F2:
+Confirmação: `STORE_CONFIRM=quorum` (padrão, 2 de 3) ou `all` (3 de 3). Quem é primário muda em tempo de
+execução: eleição por época, vence quem tiver o log mais completo (não o menor id), e o novo primário
+sincroniza o log com um quorum antes de aceitar escritas. Um nó sozinho fica bloqueado e responde `UNKNOWN`.
+A leitura (`GET /read`) é local e pode estar atrasada. Detalhes do protocolo em
+[`docs/plano-tp3.md`](docs/plano-tp3.md).
+
+Cada membro expõe uma API HTTP (`StoreHttp`, porta `STORE_HTTP_PORT`, padrão `7500` + ordinal):
 
 | Rota | O que faz |
 |---|---|
-| `GET /status` | época, se é primário, contador de R, caído?, chance de queda, falha armada |
-| `POST /fault` | `{"point": "idle"\|"received_unconfirmed"\|"during_propagation"}` — os 3 momentos de F2 |
-| `POST /crash` | cai agora (equivalente a `point: idle`) |
-| `POST /revive` | volta a responder (simula o restart do processo) |
-| `POST /chance` | `{"value": 0.0..1.0}` — chance de cair a cada escrita recebida como primário |
+| `GET /status` | época, primário?, contador, último seq, caído?, modo de confirmação, sincronizando? |
+| `GET /read` | leitura local de R (não consulta quorum) |
+| `GET /log` | entradas do log deste membro |
+| `GET /events` | eventos recentes (`STORE_CRASH`, `STORE_PROMOTED`, `STORE_COMMIT`, ...) |
+| `POST /fault` | `{"point": "idle"\|"received_unconfirmed"\|"during_propagation"}`: os 3 momentos de F2 |
+| `POST /crash` · `POST /revive` | cai agora · volta a responder |
+| `POST /chance` | `{"value": 0.0..1.0}`: chance de cair a cada escrita recebida como primário |
+
+#### Campanha de falhas (as três repetições do enunciado)
 
 ```bash
-curl -s localhost:7700/status
-curl -s -XPOST -H 'Content-Type: application/json' -d '{"point":"during_propagation"}' localhost:7700/fault
-curl -s -XPOST -H 'Content-Type: application/json' -d '{"value":0.05}' localhost:7700/chance
+scripts/store-campaign.sh 3                       # normal, idle, received_unconfirmed,
+                                                  # during_propagation, backup_crash, backup_crash_all
+scripts/store-campaign.sh 3 idle                  # um cenário só
 ```
 
-O painel (`scripts/viz.sh`) tem uma aba **TP3** com um cartão por membro (primário/backup, época,
-contador, se caiu e por quê) e os mesmos botões acima. Em Kubernetes: `k8s/overlays/queda-store`
-(dispara a falha ao vivo pelo painel) e `k8s/overlays/queda-chance` (`STORE_CRASH_CHANCE=0.05` desde a
-subida). Detalhes do protocolo, da eleição e as limitações conhecidas (sem *catch-up* de log na
-promoção) estão em [`docs/plano-tp3.md`](docs/plano-tp3.md).
+Cada rodada vai para `logs/campaign/<cenário>/<rep>` e o resumo para `logs/campaign/resumo.md`
+(gerado por `scripts/store_metrics.py`): tempo sem atender pedidos, tempo de recuperação, promoção,
+sincronização, reenvios, latência p50/p95, repetições de efeito e perdas.
+
+#### Ver o experimento acontecendo no painel
+
+1. Em um terminal, deixe uma rodada contínua rodando (sem número de acessos):
+
+   ```bash
+   STORE_ENABLED=true scripts/local-run.sh
+   ```
+
+2. Em outro terminal, abra o painel:
+
+   ```bash
+   scripts/viz.sh          # http://127.0.0.1:8765
+   ```
+
+3. No painel, clique na aba **TP3**. Ela mostra:
+   - **cartões dos membros**: quem é primário, primário sincronizando ou bloqueado, backup, caído, época e contador;
+   - **Linha do tempo do experimento**: queda, candidatura, promoção, reconstrução do log, sincronização,
+     cada confirmação (`COMMITTED`) e cada pedido repetido (dedup), dos três membros em ordem de tempo;
+   - **Log de R no primário**: seq, época, request_id, contador e se está confirmado.
+4. Para disparar a falha ao vivo, use os botões de cada cartão ("Ocioso", "Recebido, sem confirmar",
+   "Durante a propagação", "Cair agora", "Reviver"). A linha do tempo mostra a falha, a eleição e a
+   sincronização em alguns segundos. Para repetir a campanha inteira em paralelo com o painel, rode
+   `scripts/store-campaign.sh` em outro terminal enquanto o painel está aberto.
+
+Em Kubernetes: `k8s/overlays/queda-store` (dispara a falha ao vivo pelo painel) e
+`k8s/overlays/queda-chance` (`STORE_CRASH_CHANCE=0.05` desde a subida).
 
 ### Kubernetes local (kind)
 

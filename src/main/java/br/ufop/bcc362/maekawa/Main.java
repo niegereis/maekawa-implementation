@@ -116,13 +116,15 @@ public final class Main {
 
     /**
      * ROLE=store: PROCESS_ID (ou HOSTNAME store-i), LISTEN_PORT=7400, STORE_MEMBERS=3,
-     * STORE_LOG_DIR (opcional; sem ele, sem persistencia em disco - so para teste local rapido).
+     * STORE_LOG_DIR (opcional; sem ele, sem persistencia em disco - so para teste local rapido),
+     * STORE_CONFIRM=quorum|all (quorum: 2 de 3 persistem antes de COMMITTED; all: 3 de 3).
      */
     private static void runStore() throws Exception {
         int pid = envInt("PROCESS_ID", -1);
         if (pid < 0) pid = StoreNodeConfig.pidOf(env("HOSTNAME", "store-0"));
         int n = envInt("STORE_MEMBERS", 3);
-        StoreNodeConfig cfg = StoreNodeConfig.defaults(pid, n);
+        StoreNodeConfig cfg = StoreNodeConfig.defaults(pid, n)
+                .withConfirmAll("all".equalsIgnoreCase(env("STORE_CONFIRM", "quorum")));
         String logDir = env("STORE_LOG_DIR", "");
         if (!logDir.isBlank()) {
             cfg = cfg.withPersistence(new FileAppendPersistence(Path.of(logDir, cfg.selfName() + ".log")));
@@ -156,7 +158,11 @@ public final class Main {
 
     private static Function<String, InetSocketAddress> storeResolver() {
         String pattern = env("STORE_ADDR_PATTERN", "store-%d.store:7400");
-        return name -> parse(String.format(pattern, StoreNodeConfig.pidOf(name)));
+        // so os membros do Store tem endereco fixo; quem nao e store (um no do Sync que pede
+        // escrita) responde pela propria conexao de entrada: devolve null
+        return name -> name.startsWith("store-")
+                ? parse(String.format(pattern, StoreNodeConfig.pidOf(name)))
+                : null;
     }
 
     private static void runObserver() throws Exception {

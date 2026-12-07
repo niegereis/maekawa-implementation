@@ -155,6 +155,22 @@
     #tp3-diagram text.node-role.primary { fill: var(--amber); }
     #tp3-diagram text.node-role.crashed { fill: var(--danger); }
     #tp3-members { display: flex; flex-direction: column; gap: 10px; }
+    #tp3-events { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
+    #tp3-events li { padding: 3px 7px; border-left: 3px solid var(--line); background: #11151c; border-radius: 4px; }
+    #tp3-events li .t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+    #tp3-events li.ev-fault { border-color: var(--danger); }
+    #tp3-events li.ev-elect { border-color: var(--amber); }
+    #tp3-events li.ev-sync { border-color: #61afef; }
+    #tp3-events li.ev-commit { border-color: #98c379; }
+    #tp3-events li.ev-dedup { border-color: #c678dd; }
+    #tp3-events li.ev-warn { border-color: #d19a66; }
+    #tp3-log { width: 100%; border-collapse: collapse; font-size: 12px; }
+    #tp3-log th, #tp3-log td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+    #tp3-log th { color: var(--muted); font-weight: normal; }
+    #tp3-log td.rid { font-family: ui-monospace, monospace; }
+    #tp3-log tr.incr-dup { color: var(--danger); }
+    #tp3-log tr.noop { color: var(--muted); text-decoration: line-through; }
+    #tp3-members { display: flex; flex-direction: column; gap: 10px; }
     .store-card { border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
     .store-card.primary { border-color: var(--amber); }
     .store-card.crashed { border-color: var(--danger); }
@@ -367,6 +383,22 @@
             escrita. Quem assume depois não é sempre o menor id: vence quem tiver o log mais completo.</p>
           <svg id="tp3-diagram" viewBox="0 0 320 190" aria-label="Quem é primário e quem são os backups"></svg>
           <div id="tp3-members"></div>
+          <div class="row between">
+            <h3>Linha do tempo do experimento</h3>
+            <span id="tp3-events-count" class="note"></span>
+          </div>
+          <p class="note">Queda, candidatura, promoção, sincronização, cada confirmação (COMMITTED) e cada pedido repetido
+            (dedup), dos três membros em ordem de tempo. Rode <code>scripts/store-campaign.sh</code> ou dispare as falhas pelos botões
+            acima e acompanhe aqui.</p>
+          <ol id="tp3-events" aria-live="polite"></ol>
+          <div class="row between">
+            <h3>Log de R no primário</h3>
+            <span id="tp3-log-note" class="note"></span>
+          </div>
+          <table id="tp3-log">
+            <thead><tr><th>seq</th><th>época</th><th>request_id</th><th>op</th><th>contador</th><th>estado</th></tr></thead>
+            <tbody></tbody>
+          </table>
           <div id="tp3-status" class="note"></div>
         </section>
       </div>
@@ -1726,7 +1758,9 @@
         const role = card.querySelector(".role") || card.querySelector(".pill");
         if (role) {
           role.className = "pill role mini " + (isPrimary ? "on" : m.crashed ? "off" : "");
-          role.textContent = m.error ? "sem resposta" : m.crashed ? "caído" : isPrimary ? "primário" : "backup";
+          role.textContent = m.error ? "sem resposta" : m.crashed ? "caído"
+            : isPrimary ? (m.sync_blocked ? "primário bloqueado" : m.syncing ? "primário sincronizando" : "primário")
+            : "backup";
         }
         const fields = document.getElementById(`tp3-fields-${i}`);
         if (m.error) {
@@ -1734,11 +1768,96 @@
         } else {
           const armed = m.armed_fault ? ` · armado: ${FAULT_LABELS[m.armed_fault.toLowerCase()] || m.armed_fault}` : "";
           const lastFault = m.last_fault_reason ? ` · última queda: ${m.last_fault_reason}` : "";
-          fields.textContent = `época ${m.epoch} · contador ${m.counter} · log ${m.history_len} · quorum ${m.quorum}${armed}${lastFault}`;
+          fields.textContent = `época ${m.epoch} · contador ${m.counter} · log ${m.history_len} · último seq ${m.last_seq ?? "-"} · confirmação ${m.confirm ?? "quorum"} (${m.confirm_needed ?? m.quorum} de ${m.members ? m.members.length : 3})${armed}${lastFault}`;
         }
         const chanceInput = card.querySelector(".tp3-chance");
         if (!m.error && document.activeElement !== chanceInput) chanceInput.value = String(m.crash_chance ?? 0);
       });
+    }
+
+    // ------------------------------------------------------------ TP3: linha do tempo e log de R
+    const tp3Events = document.getElementById("tp3-events");
+    const tp3EventsCount = document.getElementById("tp3-events-count");
+    const tp3LogBody = document.querySelector("#tp3-log tbody");
+    const tp3LogNote = document.getElementById("tp3-log-note");
+    const EVENT_VIEW = {
+      STORE_CRASH: ["ev-fault", "queda"],
+      STORE_FAULT_ARMED: ["ev-warn", "falha armada"],
+      STORE_REVIVE: ["ev-sync", "volta do processo"],
+      STORE_ELECTION_START: ["ev-elect", "candidatura"],
+      STORE_PROMOTED: ["ev-elect", "promovido a primário"],
+      STORE_MERGE: ["ev-sync", "log reconstruído"],
+      STORE_SYNC_DONE: ["ev-sync", "sincronizado (quorum)"],
+      STORE_DEPOSED: ["ev-fault", "destituído (época maior)"],
+      STORE_COMMIT: ["ev-commit", "COMMITTED"],
+      STORE_DEDUP: ["ev-dedup", "pedido repetido: dedup"],
+      STORE_TIMEOUT: ["ev-warn", "quorum não fechou: UNKNOWN"],
+      STORE_BLOCKED: ["ev-warn", "bloqueado: sem quorum"],
+      STORE_CATCHUP: ["ev-sync", "catch-up de backup"]
+    };
+
+    function renderEvents(events) {
+      const shown = events.slice(-150).reverse();
+      tp3Events.replaceChildren(...shown.map((e) => {
+        const [cls, label] = EVENT_VIEW[e.event] || ["", e.event];
+        const li = document.createElement("li");
+        li.className = cls;
+        const time = String(e.wall_clock || "").slice(11, 23);
+        const extra = [];
+        if (e.request_id) extra.push(`pedido (${e.request_id.client_id},${e.request_id.seq})`);
+        if (e.seq !== undefined && e.event === "STORE_COMMIT") extra.push(`seq ${e.seq}`);
+        if (e.counter !== undefined) extra.push(`contador ${e.counter}`);
+        if (e.reason) extra.push(e.reason);
+        if (e.candidate_epoch !== undefined) extra.push(`época ${e.candidate_epoch}`);
+        if (e.new_epoch !== undefined) extra.push(`nova época ${e.new_epoch}`);
+        if (e.entries !== undefined) extra.push(`${e.entries} entradas`);
+        if (e.sync_ms !== undefined) extra.push(`${e.sync_ms} ms`);
+        const t = document.createElement("span");
+        t.className = "t";
+        t.textContent = time;
+        li.append(t, document.createTextNode(`${e.member} · ${label}${extra.length ? " · " + extra.join(" · ") : ""}`));
+        return li;
+      }));
+      const commits = events.filter((e) => e.event === "STORE_COMMIT").length;
+      tp3EventsCount.textContent = `${events.length} eventos · ${commits} confirmações`;
+    }
+
+    function renderLog(data) {
+      const entries = data.entries || [];
+      tp3LogNote.textContent = data.member
+        ? `${data.member} · época ${data.epoch} · ${entries.length} últimas entradas` : "sem primário vivo";
+      tp3LogBody.replaceChildren(...entries.map((e) => {
+        const tr = document.createElement("tr");
+        if (e.op === "NOOP") tr.className = "noop";
+        const rid = e.request_id ? `(${e.request_id.client_id},${e.request_id.seq})` : "-";
+        const cells = [e.seq, e.epoch, rid, e.op, e.counter_after, e.committed ? "committed" : "pendente"];
+        cells.forEach((v, idx) => {
+          const td = document.createElement("td");
+          if (idx === 2) td.className = "rid";
+          td.textContent = String(v);
+          tr.appendChild(td);
+        });
+        return tr;
+      }));
+    }
+
+    async function pollEvents() {
+      try {
+        const res = await fetch("/api/store/events", { cache: "no-store" });
+        const data = await res.json();
+        renderEvents(data.events || []);
+      } catch (err) {
+        tp3EventsCount.textContent = "painel fora do ar";
+      }
+    }
+
+    async function pollLog() {
+      try {
+        const res = await fetch("/api/store/log", { cache: "no-store" });
+        renderLog(await res.json());
+      } catch (err) {
+        tp3LogNote.textContent = "painel fora do ar";
+      }
     }
 
     async function pollStore() {
@@ -1761,6 +1880,10 @@
     pollLive();
     setInterval(pollStore, 1000);
     pollStore();
+    setInterval(pollEvents, 1000);
+    pollEvents();
+    setInterval(pollLog, 1500);
+    pollLog();
 
     drawStatic();
     buildGroups();

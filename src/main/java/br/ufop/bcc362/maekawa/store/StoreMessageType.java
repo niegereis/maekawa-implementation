@@ -23,5 +23,13 @@ public enum StoreMessageType {
     /** voto contra: quem recebeu a ELECTION tem dados mais completos ou ja esta numa epoca maior. */
     ELECTION_NACK,
     /** novo primario -> todos: fecha a eleicao; quem recebe adota (epoca, primario) mesmo sem ter votado. */
-    PROMOTE
+    PROMOTE,
+    /** no -> primario: pede o log. op="sync" (novo primario coletando estado) ou "catchup" (backup atrasado). */
+    LOG_REQUEST,
+    /** resposta a LOG_REQUEST com o log do remetente em entries. */
+    LOG_STATE,
+    /** novo primario -> membros: o log reconstruido; quem recebe reconcilia o seu com ele. */
+    LOG_PUSH,
+    /** membro -> primario: reconciliou o log com o LOG_PUSH. Dois de tres (o proprio primario inclui) fecham a sincronizacao. */
+    LOG_PUSH_ACK
 }

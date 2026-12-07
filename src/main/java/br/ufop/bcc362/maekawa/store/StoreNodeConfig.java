@@ -12,14 +12,19 @@ import java.util.stream.IntStream;
  * @param n         total de membros (3, para A1)
  * @param epoch     epoca inicial (sempre 0; a eleicao cuida do resto em tempo de execucao)
  * @param persistence persistencia local chamada antes de cada ACK
+ * @param confirmAll  false: COMMITTED com quorum (2 de 3); true: exige todos os membros (3 de 3)
  */
-public record StoreNodeConfig(int pid, int n, long epoch, Persistence persistence) {
+public record StoreNodeConfig(int pid, int n, long epoch, Persistence persistence, boolean confirmAll) {
     public static StoreNodeConfig defaults(int pid, int n) {
-        return new StoreNodeConfig(pid, n, 0, Persistence.NONE);
+        return new StoreNodeConfig(pid, n, 0, Persistence.NONE, false);
     }
 
     public StoreNodeConfig withPersistence(Persistence p) {
-        return new StoreNodeConfig(pid, n, epoch, p);
+        return new StoreNodeConfig(pid, n, epoch, p, confirmAll);
+    }
+
+    public StoreNodeConfig withConfirmAll(boolean all) {
+        return new StoreNodeConfig(pid, n, epoch, persistence, all);
     }
 
     public static String nodeName(int pid) {
@@ -46,5 +51,14 @@ public record StoreNodeConfig(int pid, int n, long epoch, Persistence persistenc
     /** Maioria, incluindo o proprio nó: 2 de 3 para N=3. */
     public int quorum() {
         return n / 2 + 1;
+    }
+
+    /** Quantos membros (incluindo o primario) precisam persistir antes de COMMITTED. */
+    public int confirmNeeded() {
+        return confirmAll ? n : quorum();
+    }
+
+    public String confirmMode() {
+        return confirmAll ? "all" : "quorum";
     }
 }

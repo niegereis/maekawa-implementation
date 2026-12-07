@@ -3,29 +3,28 @@
 
 uso: scripts/verify_store.py logs/<overlay>/<rep>
 
-Le sync-*.jsonl (evento STORE_RESULT: o que o cliente, via o nó do Sync, recebeu do Store -
-COMMITTED ou UNKNOWN) e <out>/store-log/store-*.log (o log append-only de cada membro, se
-STORE_LOG_DIR apontou para lá - scripts/local-run.sh com STORE_ENABLED=true já aponta para
-"<out>/store-log"; num cluster k8s, copie primeiro cada /data/store-i.log de dentro do pod:
-  kubectl -n maekawa cp store-0:/data/store-0.log <out>/store-log/store-0.log   (e para 1, 2)
+Le sync-*.jsonl (evento STORE_RESULT: o que o cliente, via o no do Sync, recebeu do Store -
+COMMITTED ou UNKNOWN) e <out>/store-log/store-*.log (o log persistido de cada membro, apontado
+por STORE_LOG_DIR; num cluster k8s, copie antes: kubectl -n maekawa cp store-0:/data/store-0.log
+<out>/store-log/store-0.log).
 
-Classifica cada request_id visto (comparando o que o cliente recebeu com o que de fato está
-nos 3 logs) em:
-  not_applied        nenhum membro tem a entrada - o UNKNOWN estava certo, nada aconteceu
-  applied_once       um ou mais membros têm a entrada, todos de acordo (mesmo contador)
-  duplicated_effect  membros com contadores diferentes para o mesmo request_id - a dedup por
-                     request_id só vale dentro do mandato de um primário; se ele caiu sem
-                     repassar o pedido a ninguém e o cliente tentou de novo com um primário
-                     novo, o novo trata como inédito (limitação conhecida, ver docs/plano-tp3.md)
-Também reporta convergência das réplicas (contador final de cada membro vivo) e cruza o
-resultado com o que o cliente recebeu (ex.: "UNKNOWN, mas applied_once" é o caso normal de uma
-queda durante a propagação - o cliente só não teve confirmação a tempo).
+Classifica cada request_id (o que o cliente recebeu x o que de fato esta nos logs):
+  aplicado_uma_vez   exatamente uma entrada INCR committed, em um ou mais membros (mesma seq)
+  aplicado_mais_de_uma_vez   o mesmo request_id em seqs diferentes: efeito duplicado (ERRO)
+  nao_aplicado       nenhum membro tem a entrada e todos os logs estao presentes
+  desconhecido       nenhum membro tem a entrada, mas falta o log de algum membro: nao se pode
+                     afirmar que nao foi aplicado (situacao ainda desconhecida)
+
+Falha (exit 1) so no caso grave: COMMITTED para o cliente sem nenhuma entrada em nenhum log.
+Tambem reporta convergencia (contador final de cada membro com log) e o contador de R.
 """
 import glob
 import json
 import os
 import sys
 from collections import defaultdict
+
+INCR = "INCR"
 
 
 def read_jsonl(path):
@@ -49,19 +48,26 @@ def rid(e):
     return None if r is None else (r["client_id"], r["seq"])
 
 
-def main():
-    if len(sys.argv) < 2:
-        print(__doc__)
-        sys.exit(2)
-    out = sys.argv[1].rstrip("/")
+def counter_of(entries):
+    """Contador de R = INCR committed no prefixo contiguo (mesma regra do ReplicationLog)."""
+    c = 0
+    for e in sorted(entries, key=lambda x: x["seq"]):
+        if not e.get("committed"):
+            break
+        if e.get("op") == INCR:
+            c += 1
+    return c
 
+
+def analyze(out):
+    out = out.rstrip("/")
     sync_paths = sorted(glob.glob(os.path.join(out, "sync-*.jsonl")))
     store_paths = sorted(glob.glob(os.path.join(out, "store-log", "store-*.log")))
     if not store_paths:
         store_paths = sorted(glob.glob(os.path.join(out, "store-*.log")))
 
-    # --- o que o cliente recebeu, via o STORE_RESULT que o nó do Sync registra em enter()
     client_result = {}
+    attempts_total = 0
     for path in sync_paths:
         for e in read_jsonl(path):
             if e.get("event") != "STORE_RESULT":
@@ -70,73 +76,88 @@ def main():
             if r is not None:
                 client_result[r] = {"status": e.get("status"), "seq": e.get("seq"), "counter": e.get("counter")}
 
-    if not sync_paths:
-        print("sem sync-*.jsonl em " + out + " (rodada sem STORE_ENABLED=true?)")
-
-    # --- o que de fato está em cada membro do Store
-    per_node_entries = {}   # nome do membro -> [entradas]
-    by_request = defaultdict(list)  # request_id -> [(membro, epoch, seq, counter_after)]
+    per_member = {}
+    by_request = defaultdict(list)  # rid -> [(membro, seq, epoch)]
     for path in store_paths:
         name = os.path.basename(path).replace(".log", "")
         entries = read_jsonl(path)
-        per_node_entries[name] = entries
+        per_member[name] = entries
         for e in entries:
-            if not e.get("committed"):
+            if not e.get("committed") or e.get("op") != INCR:
                 continue
             r = rid(e)
             if r is not None:
-                by_request[r].append((name, e.get("epoch"), e.get("seq"), e.get("counter_after")))
+                by_request[r].append((name, e["seq"], e.get("epoch")))
 
-    if not store_paths:
-        print("sem store-*.log em " + out + " (STORE_LOG_DIR não configurado, ou rodada local sem persistência)")
+    expected_members = int(os.environ.get("STORE_MEMBERS", "3"))
+    members_missing = max(0, expected_members - len(per_member))
 
-    # --- classificação por request_id
     all_ids = set(client_result) | set(by_request)
     counts = defaultdict(int)
     cross = defaultdict(int)
     duplicated = []
     for r in sorted(all_ids):
         applied = by_request.get(r, [])
-        counters = {c for (_, _, _, c) in applied}
-        if not applied:
-            cls = "not_applied"
-        elif len(counters) == 1:
-            cls = "applied_once"
-        else:
-            cls = "duplicated_effect"
+        seqs = {s for (_, s, _) in applied}
+        if applied and len(seqs) == 1:
+            cls = "aplicado_uma_vez"
+        elif applied:
+            cls = "aplicado_mais_de_uma_vez"
             duplicated.append((r, applied))
+        elif members_missing == 0:
+            cls = "nao_aplicado"
+        else:
+            cls = "desconhecido"
         counts[cls] += 1
         status = (client_result.get(r) or {}).get("status", "sem_registro")
         cross[(status, cls)] += 1
 
-    # --- convergência: contador final (maior seq) de cada membro que tem log
-    final_counter = {}
-    for name, entries in per_node_entries.items():
-        committed = [e for e in entries if e.get("committed")]
-        if committed:
-            final_counter[name] = max(committed, key=lambda e: e["seq"])["counter_after"]
+    final_counter = {n: counter_of(es) for n, es in per_member.items() if es}
     converged = len(set(final_counter.values())) <= 1
-
-    print(f"== Cluster Store: {out} ==")
-    print(f"request_id observados: {len(all_ids)} (clientes: {len(client_result)}, aplicados em algum membro: {len(by_request)})")
-    for cls in ("applied_once", "not_applied", "duplicated_effect"):
-        print(f"  {cls}: {counts.get(cls, 0)}")
-    print("cruzamento (o que o cliente recebeu) x (o que de fato aconteceu):")
-    for (status, cls), n in sorted(cross.items()):
-        print(f"  cliente={status or 'sem_registro'} + {cls}: {n}")
-    print("contador final por membro: " + (", ".join(f"{n}={c}" for n, c in sorted(final_counter.items())) or "(sem logs persistidos)"))
-    print("réplicas convergiram: " + ("sim" if converged else "não"))
-    if duplicated:
-        print(f"\nATENÇÃO: {len(duplicated)} request_id com efeito duplicado (contadores divergentes entre membros):")
-        for r, applied in duplicated[:10]:
-            print(f"  {r}: " + ", ".join(f"{n}(epoca={e},seq={s},contador={c})" for n, e, s, c in applied))
-
-    # --- contrato mínimo: nenhum COMMITTED pode corresponder a not_applied (bug grave: o
-    # cliente teve confirmação de algo que não está em nenhum log)
+    recovered = max(final_counter.values()) if final_counter else 0
     broken = [r for r in all_ids
               if (client_result.get(r) or {}).get("status") == "COMMITTED" and not by_request.get(r)]
-    if broken:
-        print(f"\nFALHA: {len(broken)} request_id com COMMITTED para o cliente mas ausentes de todo log: {broken[:10]}")
+
+    for r in client_result.values():
+        attempts_total += 0
+    return {
+        "dir": out,
+        "requests_observed": len(all_ids),
+        "client_results": len(client_result),
+        "classes": dict(counts),
+        "cross": {f"{s}|{c}": n for (s, c), n in cross.items()},
+        "final_counter": final_counter,
+        "converged": converged,
+        "recovered_counter": recovered,
+        "members_missing": members_missing,
+        "duplicated": [(r, a) for r, a in duplicated],
+        "broken": broken,
+    }
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(2)
+    a = analyze(sys.argv[1])
+    print(f"== Cluster Store: {a['dir']} ==")
+    print(f"request_id observados: {a['requests_observed']} (com resultado no cliente: {a['client_results']})")
+    for cls in ("aplicado_uma_vez", "aplicado_mais_de_uma_vez", "nao_aplicado", "desconhecido"):
+        print(f"  {cls}: {a['classes'].get(cls, 0)}")
+    print("cruzamento (cliente | logs):")
+    for k, n in sorted(a["cross"].items()):
+        print(f"  {k}: {n}")
+    print("contador final por membro: " + (", ".join(f"{n}={c}" for n, c in sorted(a["final_counter"].items()))
+                                          or "(sem logs persistidos)"))
+    print("replicas convergiram: " + ("sim" if a["converged"] else "nao"))
+    if a["members_missing"]:
+        print(f"ATENCAO: {a['members_missing']} membro(s) sem log: resultados 'desconhecido' podem existir")
+    if a["duplicated"]:
+        print(f"\nATENCAO: {len(a['duplicated'])} request_id com efeito duplicado:")
+        for r, applied in a["duplicated"][:10]:
+            print(f"  {r}: " + ", ".join(f"{n}(seq={s},epoca={e})" for n, s, e in applied))
+    if a["broken"]:
+        print(f"\nFALHA: {len(a['broken'])} request_id com COMMITTED para o cliente mas ausentes de todo log: {a['broken'][:10]}")
         sys.exit(1)
     sys.exit(0)
 

@@ -19,7 +19,10 @@ import java.util.concurrent.Executors;
  * ObserverHttp.
  *
  * GET  /status   epoca, se e primario, contador de R, chance de queda configurada, se esta
- *                caido e por que, tamanho do log e quorum
+ *                caido e por que, tamanho do log, quorum, modo de confirmacao e se esta sincronizando
+ * GET  /read     leitura LOCAL de R neste membro (contador, seq, epoca): nao consulta quorum
+ * GET  /log      entradas do log deste membro (seq, epoca, request_id, op, committed)
+ * GET  /events   eventos recentes deste membro (STORE_CRASH, STORE_PROMOTED, STORE_COMMIT...)
  * POST /fault     {"point": "idle"|"received_unconfirmed"|"during_propagation"}
  *                 "idle" cai agora; os outros dois armam para o proximo WRITE que este no
  *                 processar como primario (os 3 momentos da familia F2 do enunciado)
@@ -105,6 +108,30 @@ public final class StoreHttp implements AutoCloseable {
             }
             node.setCrashChance(value);
             send(ex, 200, node.status());
+        });
+        server.createContext("/read", ex -> {
+            if (preflight(ex)) return;
+            if (!ex.getRequestMethod().equals("GET")) {
+                send(ex, 405, Map.of("error", "use GET"));
+                return;
+            }
+            send(ex, 200, node.read());
+        });
+        server.createContext("/log", ex -> {
+            if (preflight(ex)) return;
+            if (!ex.getRequestMethod().equals("GET")) {
+                send(ex, 405, Map.of("error", "use GET"));
+                return;
+            }
+            send(ex, 200, Map.of("member", node.status().get("name"), "entries", node.history()));
+        });
+        server.createContext("/events", ex -> {
+            if (preflight(ex)) return;
+            if (!ex.getRequestMethod().equals("GET")) {
+                send(ex, 405, Map.of("error", "use GET"));
+                return;
+            }
+            send(ex, 200, Map.of("member", node.status().get("name"), "events", node.events()));
         });
         server.createContext("/healthz", ex -> {
             if (preflight(ex)) return;

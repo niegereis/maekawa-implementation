@@ -13,7 +13,8 @@ Lê logs/<overlay>/<rep>/*.jsonl (gitignored) e viz/exemplo/.
 padrão http://127.0.0.1:7380, a do scripts/local-run.sh). Assim a página fala só
 com esta origem e não depende de CORS.
 
-/api/store (GET) e /api/store/<i>/{fault,crash,revive,chance} (POST) repassam para a API HTTP
+/api/store (GET), /api/store/events e /api/store/log (GET) e /api/store/<i>/{fault,crash,revive,chance}
+(POST) repassam para a API HTTP
 de cada membro do Cluster Store (STORE_URLS, 3 URLs separadas por vírgula; padrão as portas do
 scripts/local-run.sh com STORE_ENABLED=true). TP3, trilha A1 + família de falha F2.
 """
@@ -134,6 +135,30 @@ def store_statuses() -> list[dict]:
     return out
 
 
+def store_events(limit: int = 300) -> list[dict]:
+    """Eventos STORE_* de todos os membros, em ordem de relogio de parede (o mais antigo primeiro)."""
+    merged: list[dict] = []
+    for i in range(len(STORE_URLS)):
+        status, payload = store_call(i, "/events")
+        if status == 200 and isinstance(payload, dict):
+            merged.extend(e for e in payload.get("events", []) if isinstance(e, dict))
+    merged.sort(key=lambda e: str(e.get("wall_clock", "")))
+    return merged[-limit:]
+
+
+def store_log() -> dict:
+    """Log de R do primario atual (o membro vivo de maior epoca que se diz primario)."""
+    statuses = store_statuses()
+    cands = [s for s in statuses if s.get("primary") and not s.get("crashed") and not s.get("error")]
+    if not cands:
+        return {"member": None, "entries": []}
+    best = max(cands, key=lambda s: s.get("epoch", 0))
+    status, payload = store_call(statuses.index(best), "/log")
+    if status != 200 or not isinstance(payload, dict):
+        return {"member": best.get("name"), "entries": []}
+    return {"member": best.get("name"), "epoch": best.get("epoch"), "entries": payload.get("entries", [])[-60:]}
+
+
 def list_runs() -> list[dict]:
     runs = []
     if (ROOT / "exemplo").is_dir():
@@ -207,6 +232,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/store":
             self._json({"members": store_statuses()})
+            return
+        if parsed.path == "/api/store/events":
+            self._json({"events": store_events()})
+            return
+        if parsed.path == "/api/store/log":
+            self._json(store_log())
             return
         self._json({"error": "não encontrado"}, 404)
 
