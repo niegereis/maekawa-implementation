@@ -1,0 +1,2 @@
+{"event":"STORE_CRASH","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91730321528666,"wall_clock":"2026-12-07T00:30:16.342348Z","kind":"local","reason":"manual via /crash","was_primary":false}
+{"event":"STORE_REVIVE","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91735360128083,"wall_clock":"2026-12-07T00:30:21.380950Z","kind":"local"}

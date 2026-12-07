@@ -1,0 +1,2 @@
+Cluster Store em localhost:7600..7602; API em +100 (ex.: curl -XPOST localhost:7700/fault -d '{"point":"idle"}')
+logs em logs/campaign/received_unconfirmed/3 (clientes rc=0)

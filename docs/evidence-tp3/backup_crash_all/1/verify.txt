@@ -1,0 +1,12 @@
+== Cluster Store: logs/campaign/backup_crash_all/1 ==
+request_id observados: 210 (com resultado no cliente: 210)
+  aplicado_uma_vez: 178
+  aplicado_mais_de_uma_vez: 0
+  nao_aplicado: 32
+  desconhecido: 0
+cruzamento (cliente | logs):
+  COMMITTED|aplicado_uma_vez: 177
+  UNKNOWN|aplicado_uma_vez: 1
+  UNKNOWN|nao_aplicado: 32
+contador final por membro: store-0=178, store-1=178, store-2=178
+replicas convergiram: sim

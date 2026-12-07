@@ -1,0 +1,11 @@
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481844743666,"wall_clock":"2026-12-07T00:26:07.865375Z","kind":"local","request_id":{"client_id":6,"seq":1},"seq":1,"counter":1}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481864476583,"wall_clock":"2026-12-07T00:26:07.885107Z","kind":"local","request_id":{"client_id":1,"seq":1},"seq":2,"counter":2}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481881835041,"wall_clock":"2026-12-07T00:26:07.902466Z","kind":"local","request_id":{"client_id":2,"seq":1},"seq":3,"counter":3}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481899515958,"wall_clock":"2026-12-07T00:26:07.920147Z","kind":"local","request_id":{"client_id":5,"seq":1},"seq":4,"counter":4}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481916496125,"wall_clock":"2026-12-07T00:26:07.937127Z","kind":"local","request_id":{"client_id":0,"seq":1},"seq":5,"counter":5}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481933281583,"wall_clock":"2026-12-07T00:26:07.953912Z","kind":"local","request_id":{"client_id":3,"seq":1},"seq":6,"counter":6}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91481950275000,"wall_clock":"2026-12-07T00:26:07.970910Z","kind":"local","request_id":{"client_id":4,"seq":1},"seq":7,"counter":7}
+{"event":"STORE_CRASH","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91482023410041,"wall_clock":"2026-12-07T00:26:08.044041Z","kind":"local","reason":"manual via /crash","was_primary":true}
+{"event":"STORE_REVIVE","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91487050915958,"wall_clock":"2026-12-07T00:26:13.071551Z","kind":"local"}
+{"event":"STORE_DEPOSED","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91487254584833,"wall_clock":"2026-12-07T00:26:13.275220Z","kind":"local","new_epoch":2,"new_primary":"store-2"}
+{"event":"STORE_CATCHUP","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91487267714458,"wall_clock":"2026-12-07T00:26:13.288349Z","kind":"local","from":"store-2","last_seq":8,"counter":8}

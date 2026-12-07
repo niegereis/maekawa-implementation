@@ -323,3 +323,42 @@ O que o enunciado pede e onde cada ponto é atendido:
 | Seminário: ensinar como a solução funciona e demonstrar execução concorrente | [roteiro da apresentação](docs/roteiro-apresentacao.md) e a visualização ao vivo em `viz/` |
 
 Fora do que foi pedido, por decisão própria: execução em Kubernetes (kind e k3s na Oracle Cloud), troca de modo em tempo de execução para ligar e desligar o Maekawa durante a rodada, e o painel ao vivo dos sete nós.
+
+## TP3: cobertura do enunciado (trilha A1, família F2)
+
+O enunciado do TP3 está em [`BCC362_TP03.pdf`](BCC362_TP03.pdf). Os itens abaixo são os da trilha A1 e da família F2. Os resultados medidos estão em [`docs/evidence-tp3`](docs/evidence-tp3/README.md).
+
+| Requisito | Onde |
+|---|---|
+| Pelo menos 5 clientes e 5 processos no Sync | 7 clientes e 7 nós do Sync (`scripts/local-run.sh`; `StatefulSet` e `Job` em [k8s/base](k8s/base)) |
+| Cluster Store com pelo menos 3 membros | `store-0`, `store-1` e `store-2`: 1 primário e 2 backups |
+| Cliente localiza o primário que pode escrever | um membro que não é primário responde `REDIRECT` com `primary_hint`, e o `StoreClient` segue; ver [`docs/plano-tp3.md`](docs/plano-tp3.md) |
+| 10 a 50 pedidos por cliente | 30 por cliente na campanha (`ACCESSES`, em `scripts/store-campaign.sh`) |
+| `request_id` = (client_id, sequência), mantido nos reenvios | `StoreClient` e `ReplicationLog.Entry` |
+| R com contador e histórico observáveis | contador em `/read`; histórico em `/log` e no log persistido de cada membro |
+| Deduplicação no caminho de atualização | `StoreNode.handleWrite`; testes `pedidoMeioPropagadoNaoDuplicaOEfeitoAposTrocaDePrimario` e `pontoDuranteAPropagacaoCaiAntesDeConfirmarEOPedidoAplicaUmaVez` em `StoreNodeTest` |
+| `COMMITTED` só com o critério declarado | quórum de 2 de 3 (padrão) ou todos com `STORE_CONFIRM=all`; teste `confirmacaoTodosTravaComUmBackupCaido` |
+| Quantas réplicas confirmam, o que é persistido, garantias | [`docs/plano-tp3.md`](docs/plano-tp3.md): entrada no log append-only com fsync antes do ACK |
+| Timeout como resultado desconhecido (`UNKNOWN`) | `STORE_RESULT` com `UNKNOWN` quando o quórum não fecha em 3 s; o cliente reenvia o mesmo `request_id` |
+| A1: primário e 2 backups, ordem atribuída pelo primário | `REPLICATE` com `seq` e época |
+| A1: confirmação por todos ou quórum, com o efeito demonstrado | `STORE_CONFIRM` e a campanha `backup_crash_all` (100 `UNKNOWN` em 630 pedidos) |
+| A1: política de leitura local | `GET /read` não consulta quórum; a política está em [`docs/plano-tp3.md`](docs/plano-tp3.md) |
+| A1: versão em cada réplica | época e `seq` em `/status`, nos cartões do painel e no log |
+| A1: distinguir queda de backup da queda do primário | cenários `backup_crash` e `backup_crash_all` |
+| A1: eleição com nova época, sem menor ID | `upToDate(lastEpoch, seq)` em `StoreNode`: vence o log mais completo |
+| A1: primário antigo não volta a escrever | fencing: época maior aborta a escrita pendente e emite `STORE_DEPOSED` |
+| F2 momento 1: sem operação em andamento | cenário `idle` |
+| F2 momento 2: após receber o pedido, antes da confirmação | cenário `received_unconfirmed` |
+| F2 momento 3: durante a propagação, com interrupção controlada | cenário `during_propagation` |
+| Hooks e pausas controladas, documentados | `POST /fault {"point": ...}`, `POST /chance {"value": ...}` e `POST /crash`, descritos no README e em [`docs/plano-tp3.md`](docs/plano-tp3.md) |
+| Carga sem falhas como referência | cenário `normal` |
+| Pelo menos 3 repetições por cenário | `scripts/store-campaign.sh 3`; 3 rodadas em cada um dos 6 cenários |
+| Tempo sem atender, recuperação, latência p50 e p95, concluídos, reenvios, repetições de efeito, perdidos, convergência | `scripts/store_metrics.py`, com o resumo em [`docs/evidence-tp3/resumo.md`](docs/evidence-tp3/resumo.md) |
+| Verificador: aplicado uma vez, mais de uma vez, não aplicado, desconhecido | `scripts/verify_store.py`; a saída de cada rodada está em `verify.txt` |
+| Comparar confirmados com o histórico reconstruído de R | `verify_store.py`: o cruzamento `COMMITTED` × classe do verificador |
+| Código, README, configuração, scripts, hooks, logs e verificador | este repositório; logs selecionados em [`docs/evidence-tp3`](docs/evidence-tp3/README.md) |
+| Execução reproduzível e sem credenciais no repositório | scripts sem segredos; `logs/` fica fora do git e é regenerado pela campanha |
+| Limitações da família não escolhida (F1) | [`docs/plano-tp3.md`](docs/plano-tp3.md) |
+| Apresentação de 10 a 15 slides | **não feito**, excluído do escopo a pedido |
+
+Limitações que o próprio experimento não cobre: tudo roda em localhost, então não há medição de queda de host nem de partição de rede; os tempos são de uma máquina só.

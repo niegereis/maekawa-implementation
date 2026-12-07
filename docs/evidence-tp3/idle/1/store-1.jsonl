@@ -1,0 +1,4 @@
+{"event":"STORE_ELECTION_START","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91430265202791,"wall_clock":"2026-12-07T00:25:16.285799Z","kind":"local","candidate_epoch":1,"last_seq":7,"last_epoch":0}
+{"event":"STORE_PROMOTED","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91430276287625,"wall_clock":"2026-12-07T00:25:16.296880Z","kind":"local","alone":false}
+{"event":"STORE_MERGE","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91430576894791,"wall_clock":"2026-12-07T00:25:16.597487Z","kind":"local","entries":7,"sources":2}
+{"event":"STORE_DEPOSED","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91430577728708,"wall_clock":"2026-12-07T00:25:16.598321Z","kind":"local","new_epoch":2,"new_primary":"store-2"}

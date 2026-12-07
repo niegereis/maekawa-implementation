@@ -1,0 +1,10 @@
+== Cluster Store: logs/campaign/during_propagation/3 ==
+request_id observados: 210 (com resultado no cliente: 210)
+  aplicado_uma_vez: 210
+  aplicado_mais_de_uma_vez: 0
+  nao_aplicado: 0
+  desconhecido: 0
+cruzamento (cliente | logs):
+  COMMITTED|aplicado_uma_vez: 210
+contador final por membro: store-0=210, store-1=210, store-2=210
+replicas convergiram: sim

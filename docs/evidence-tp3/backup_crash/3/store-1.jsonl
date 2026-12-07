@@ -1,0 +1,3 @@
+{"event":"STORE_CRASH","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91710809172000,"wall_clock":"2026-12-07T00:29:56.829976Z","kind":"local","reason":"manual via /crash","was_primary":false}
+{"event":"STORE_REVIVE","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91715853869750,"wall_clock":"2026-12-07T00:30:01.874678Z","kind":"local"}
+{"event":"STORE_CATCHUP","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91716153487791,"wall_clock":"2026-12-07T00:30:02.174296Z","kind":"local","from":"store-0","last_seq":83,"counter":83}

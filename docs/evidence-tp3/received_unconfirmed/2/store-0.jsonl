@@ -1,0 +1,12 @@
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535790657125,"wall_clock":"2026-12-07T00:27:01.811329Z","kind":"local","request_id":{"client_id":5,"seq":1},"seq":1,"counter":1}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535810362000,"wall_clock":"2026-12-07T00:27:01.831034Z","kind":"local","request_id":{"client_id":2,"seq":1},"seq":2,"counter":2}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535827780875,"wall_clock":"2026-12-07T00:27:01.848452Z","kind":"local","request_id":{"client_id":1,"seq":1},"seq":3,"counter":3}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535844443083,"wall_clock":"2026-12-07T00:27:01.865115Z","kind":"local","request_id":{"client_id":6,"seq":1},"seq":4,"counter":4}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535861341250,"wall_clock":"2026-12-07T00:27:01.882013Z","kind":"local","request_id":{"client_id":0,"seq":1},"seq":5,"counter":5}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535878752083,"wall_clock":"2026-12-07T00:27:01.899423Z","kind":"local","request_id":{"client_id":3,"seq":1},"seq":6,"counter":6}
+{"event":"STORE_COMMIT","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535896161833,"wall_clock":"2026-12-07T00:27:01.916833Z","kind":"local","request_id":{"client_id":4,"seq":1},"seq":7,"counter":7}
+{"event":"STORE_FAULT_ARMED","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91535971306750,"wall_clock":"2026-12-07T00:27:01.991978Z","kind":"local","point":"received_unconfirmed"}
+{"event":"STORE_CRASH","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91536197440416,"wall_clock":"2026-12-07T00:27:02.218112Z","kind":"local","reason":"ponto armado: recebido mas nao confirmado","was_primary":true}
+{"event":"STORE_REVIVE","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91541533881416,"wall_clock":"2026-12-07T00:27:07.554557Z","kind":"local"}
+{"event":"STORE_DEPOSED","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91541835016875,"wall_clock":"2026-12-07T00:27:07.855694Z","kind":"local","new_epoch":2,"new_primary":"store-2"}
+{"event":"STORE_CATCHUP","process":"store-0","process_id":0,"lamport":0,"ts_monotonic_ns":91541846604708,"wall_clock":"2026-12-07T00:27:07.867281Z","kind":"local","from":"store-2","last_seq":8,"counter":8}

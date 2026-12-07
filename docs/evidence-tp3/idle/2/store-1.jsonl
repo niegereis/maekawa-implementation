@@ -1,0 +1,3 @@
+{"event":"STORE_ELECTION_START","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91457785291791,"wall_clock":"2026-12-07T00:25:43.805908Z","kind":"local","candidate_epoch":1,"last_seq":7,"last_epoch":0}
+{"event":"STORE_PROMOTED","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91457796463958,"wall_clock":"2026-12-07T00:25:43.817077Z","kind":"local","alone":false}
+{"event":"STORE_DEPOSED","process":"store-1","process_id":1,"lamport":0,"ts_monotonic_ns":91458099493833,"wall_clock":"2026-12-07T00:25:44.120108Z","kind":"local","new_epoch":2,"new_primary":"store-2"}
